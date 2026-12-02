@@ -6,6 +6,8 @@ out/
 *.hex
 *.bin
 tools/hosttest/build/
+__pycache__/
+*.py[cod]
 
 # --- Node (فقط در desktop-app نصب می‌شود) ---
 node_modules/
