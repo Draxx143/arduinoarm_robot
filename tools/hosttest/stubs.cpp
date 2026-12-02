@@ -85,21 +85,46 @@ void sim_reset_pins() {
 // ---- Serial ----
 HostSerial Serial;
 
-static std::deque<std::string> g_serial_in;
+static std::deque<uint8_t> g_serial_in;
 
-void host_feed(const char* line) { g_serial_in.push_back(line ? line : ""); }
+void host_feed_raw(const char* bytes, size_t len) {
+    if (!bytes) return;
+    for (size_t i = 0; i < len; i++) {
+        g_serial_in.push_back((uint8_t)bytes[i]);
+    }
+}
+
+void host_feed(const char* line) {
+    if (line) {
+        for (const char* p = line; *p; ++p) g_serial_in.push_back((uint8_t)*p);
+    }
+    g_serial_in.push_back((uint8_t)'\n');
+}
 
 int HostSerial::available() {
-    return g_serial_in.empty() ? 0 : (int)g_serial_in.front().size();
+    return (int)g_serial_in.size();
 }
-int HostSerial::read() { return -1; }
-String HostSerial::readString() {
-    if (g_serial_in.empty()) return String();
-    std::string s = g_serial_in.front();
+int HostSerial::read() {
+    if (g_serial_in.empty()) return -1;
+    uint8_t b = g_serial_in.front();
     g_serial_in.pop_front();
+    return (int)b;
+}
+String HostSerial::readString() {
+    std::string s;
+    while (!g_serial_in.empty()) {
+        s.push_back((char)g_serial_in.front());
+        g_serial_in.pop_front();
+    }
     return String(s.c_str());
 }
 String HostSerial::readStringUntil(char term) {
-    (void)term;
-    return readString();
+    std::string s;
+    while (!g_serial_in.empty()) {
+        char c = (char)g_serial_in.front();
+        g_serial_in.pop_front();
+        if (c == term) break;
+        s.push_back(c);
+    }
+    return String(s.c_str());
 }

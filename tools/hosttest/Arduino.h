@@ -247,5 +247,7 @@ extern HostSerial Serial;
 
 // تزریق یک خط دستور به سریال شبیه‌سازی‌شده (برای تست هندلرهای دستور)
 void host_feed(const char* line);
+// تزریق بایت‌های خام (شامل نویز، فریم نصفه یا CRC) برای تست مقاومت سریال
+void host_feed_raw(const char* bytes, size_t len);
 
 #endif // ARDUINO_HOST_STUB_H

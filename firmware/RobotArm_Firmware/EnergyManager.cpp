@@ -16,6 +16,11 @@ void EnergyManager::setAutoSleepTimeout(unsigned long timeoutMs) {
     _autoSleepTimeout = timeoutMs;
 }
 
+void EnergyManager::setCallbacks(void (*onSleep)(), void (*onWake)()) {
+    _sleepCallback = onSleep;
+    _wakeCallback = onWake;
+}
+
 void EnergyManager::enableAutoSleep() {
     _autoSleepEnabled = true;
     Serial.println(">> Auto-sleep ENABLED");

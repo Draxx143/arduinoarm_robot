@@ -16,6 +16,7 @@ public:
     void sleep();
     void wake();
     bool isSleeping();
+    void setCallbacks(void (*onSleep)(), void (*onWake)());
     
 private:
     bool _sleeping;

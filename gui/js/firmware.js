@@ -11,8 +11,50 @@ const FW = {
   NUM_AXES: 5,
   BAUD: 115200,
 
-  /* v1.0.38: حداقل نسخه‌ی فریم‌ور با همه‌ی فیکس‌ها */
-  EXPECTED_FW: "1.0.43",
+  /* v1.0.44: فریم‌ور با بافر سریال ۲۵۶ بایتی غیرمسدودساز، CRC-8، ACK و گاردهای ایمنی */
+  EXPECTED_FW: "1.0.44",
+
+  /* CRC-8-ATM (poly=0x07, init=0x00) — دقیقاً هم‌ارز serialCrc8() در فریم‌ور */
+  crc8(str) {
+    const s = String(str || "");
+    let crc = 0x00;
+    for (let i = 0; i < s.length; i++) {
+      crc ^= (s.charCodeAt(i) & 0xff);
+      for (let b = 0; b < 8; b++) {
+        crc = (crc & 0x80) ? (((crc << 1) ^ 0x07) & 0xff) : ((crc << 1) & 0xff);
+      }
+    }
+    return crc;
+  },
+
+  frameCmd(cmd) {
+    const clean = String(cmd || "").trim();
+    const hex = this.crc8(clean).toString(16).toUpperCase().padStart(2, "0");
+    return `$${clean}*${hex}`;
+  },
+
+  unframeCmd(raw) {
+    let s = String(raw || "").trim();
+    if (!s) return { framed: false, ok: false, cmd: "" };
+    const dollarIdx = s.lastIndexOf("$");
+    let wasFramed = false;
+    if (dollarIdx !== -1) {
+      s = s.slice(dollarIdx + 1).trim();
+      wasFramed = true;
+    }
+    const m = /^(.*?)\*([0-9a-fA-F]{2})$/.exec(s);
+    if (wasFramed || m) {
+      if (!m) return { framed: true, ok: false, cmd: "" };
+      if (/[\x00-\x1F\x7F]/.test(m[1])) return { framed: true, ok: false, cmd: "" };
+      const payload = m[1].trim();
+      if (!payload) return { framed: true, ok: false, cmd: "" };
+      const want = parseInt(m[2], 16);
+      const got = this.crc8(payload);
+      return { framed: true, ok: got === want, cmd: got === want ? payload : "" };
+    }
+    if (/[\x00-\x1F\x7F]/.test(s)) return { framed: false, ok: false, cmd: "" };
+    return { framed: false, ok: true, cmd: s };
+  },
 
   versionOk(reported) {
     if (!reported) return false;
@@ -241,6 +283,8 @@ const Cmd = {
   sleep: () => "sleep",
   wake: () => "wake",
   autoSleep: (on) => `autosleep ${on ? "on" : "off"}`,
+  ack: (on) => (on === undefined ? "ack" : `ack ${on ? "on" : "off"}`),
+  trajLine: (deg5, ms) => `traj line ${deg5.map((d) => Fmt.num(d)).join(" ")} ${Math.max(50, Math.round(ms || 1000))}`,
 };
 
 /* ---------- قالب‌بندی اعداد ---------- */
@@ -280,17 +324,24 @@ const Parse = {
   RX_APPLIED: /^>>\s*Applied: speed x([\d.]+), accel x([\d.]+)/,
   RX_FW: /^FW:\s*v?(\d+\.\d+\.\d+)/,                       /* v1.0.38: خط status */
   RX_FW_BANNER: /Firmware v(\d+\.\d+\.\d+)/,               /* v1.0.38: بنر بوت */
+  RX_CAPS: /^Caps:\s*(.+)$/i,
+  RX_ACK_STATE: /^Ack:\s*(ON|OFF)\s*$/i,
+  RX_ACK_MODE: /^>>\s*Ack mode\s+(ON|OFF)\b/i,
+  RX_ACK_EXEC: /^>>\s*ACK:\s*(.+?)\s*-\s*executed$/,
+  RX_CRC_ERR: /^!!\s*CRC_ERR\b/,
   RX_POS: /^>>\s*POS\s+(-?[\d.]+),(-?[\d.]+),(-?[\d.]+),(-?[\d.]+),(-?[\d.]+)$/,
   RX_GRIP: /^>>\s*GRIP\s+(-?[\d.]+)$/,   /* v1.0.42: موقعیت پنجه، چسبیده به POS */
+  RX_ESTOP_CLEARED: /^>>\s*E-STOP cleared by homing request/,
   RX_IK: /^>>\s*IK solution:\s*(.+)$/,
   RX_FK: /^>>\s*FK result:\s*X=(-?[\d.]+)\s*,\s*Y=(-?[\d.]+)\s*,\s*Z=(-?[\d.]+)/,
-  RX_READY: /^>>\s*System ready!/,
+  RX_READY: /^>>\s*(?:System ready!|ALL JOINTS HOMED\b)/,
+  RX_AXIS_HOMED: /^>>\s*Single axis homing complete\b/,
   RX_MOVE_DONE: /^>>\s*Move complete\./,
   RX_ESTOP: /^EMERGENCY STOP!/,
   RX_ERR: /^!!\s*(.+)$/,
   RX_RANGE: /^!!\s*Axis (\d+) out of range/,
   RX_UNKNOWN: /^Unknown command/,
-  RX_HOMING: /^Starting smart homing/,
+  RX_HOMING: /^(?:Starting (?:smart )?homing|>>\s*Homing ALL joints|>>\s*Smart homing axis)/,
   RX_DEMO_START: /^>>\s*Starting demo/,
   RX_DEMO_STOP: /^>>\s*Demo stopped/,
   RX_DEMO_DONE: /^>>\s*Demo complete!/,
@@ -345,8 +396,16 @@ const Parse = {
     if ((m = t.match(this.RX_GRIP))) {
       return { type: "grip", deg: +m[1] }
     }
-    if ((m = t.match(this.RX_FW))) return { type: "fw", version: m[1] }
+    if ((m = t.match(this.RX_FW))) return { type: "fw", version: m[1] };
     if ((m = t.match(this.RX_FW_BANNER))) return { type: "fw", version: m[1] };
+    if ((m = t.match(this.RX_CAPS))) {
+      const caps = m[1].split(",").map((c) => c.trim().toUpperCase()).filter(Boolean);
+      return { type: "caps", caps };
+    }
+    if ((m = t.match(this.RX_ACK_STATE))) return { type: "ackMode", on: m[1].toUpperCase() === "ON" };
+    if ((m = t.match(this.RX_ACK_MODE))) return { type: "ackMode", on: m[1].toUpperCase() === "ON" };
+    if ((m = t.match(this.RX_ACK_EXEC))) return { type: "ackExec", cmd: m[1].trim() };
+    if (this.RX_CRC_ERR.test(t)) return { type: "crcError", msg: t };
     if ((m = t.match(this.RX_IK))) {
       const angles = m[1].split(",").map((s) => parseFloat(s));
       return { type: "ikResult", angles };
@@ -354,6 +413,7 @@ const Parse = {
     if ((m = t.match(this.RX_FK)))
       return { type: "fkResult", x: +m[1], y: +m[2], z: +m[3] };
     if (this.RX_READY.test(t)) return { type: "ready" };
+    if (this.RX_AXIS_HOMED.test(t)) return { type: "axisHomed" };
     if (this.RX_MOVE_DONE.test(t)) return { type: "moveDone" };
     if (this.RX_ESTOP.test(t)) return { type: "estop" };
     if ((m = t.match(this.RX_RANGE))) return { type: "rangeError", axis: +m[1] - 1 };
@@ -389,9 +449,10 @@ const COMMAND_REF = [
   { cmd: "disable", args: "<1-5>", desc: "قطع برق یک محور", cat: "پایه", chip: false },
   { cmd: "estop", args: "", desc: "⛔ توقف اضطراری فوری همه محورها", cat: "ایمنی", chip: true },
   { cmd: "reset", args: "", desc: "خروج از حالت توقف اضطراری", cat: "ایمنی", chip: true },
+  { cmd: "ack", args: "on/off", desc: "فعال/غیرفعال کردن تأییدیه‌ی اجرای هر فرمان (ACK)", cat: "پایه", chip: true },
   { cmd: "demo", args: "", desc: "اجرای حرکت نمایشی (۶ حالت × ۳ تکرار) — نیاز به هوم دارد", cat: "حرکت", chip: true },
   { cmd: "stopdemo", args: "", desc: "توقف دمو", cat: "حرکت", chip: true },
-  { cmd: "stop", args: "", desc: "توقف کامل + قطع برق موتورها", cat: "حرکت", chip: true },
+  { cmd: "stop", args: "", desc: "توقف حرکت (برق موتورها وصل می‌ماند)", cat: "حرکت", chip: true },
   { cmd: "moveall", args: "<d1>..<d5>", desc: "حرکت همزمان هر ۵ محور با زاویه (درجه)", cat: "حرکت", chip: false },
   { cmd: "deg", args: "<axis> <deg>", desc: "حرکت یک محور با زاویه درجه", cat: "حرکت", chip: false },
   { cmd: "move", args: "<axis> <steps>", desc: "حرکت یک محور با تعداد استپ", cat: "حرکت", chip: false },

@@ -50,6 +50,16 @@ const S = {
   tmpSleep: false,
   pendingSlots: null,
   consoleLines: 0,
+  caps: null,
+  crcCapable: false,
+  ackCapable: false,
+  ackOn: false,
+  localAckMode: false,
+  sawPosLine: false,
+  legacyFw: false,
+  _lastSentCmd: null,
+  _lastSentAt: 0,
+  _crcRetries: 0,
 };
 
 const AXCOLORS = ["#22d3ee", "#a78bfa", "#fb923c", "#34d399", "#f472b6"];
@@ -233,45 +243,56 @@ async function connectDirect(port, label) {
  * ============================================================ */
 function send(text, opts = {}) {
   if (!text) return false;
+  const clean = String(text).trim();
+  if (!clean) return false;
   /* auto = پرسش خودکار (poll). کنسول و فید را شلوغ نکند و وقتی وصل نیست
      بی‌صدا رد شود — وگرنه هر ۳۳۰ms یک خط «» pos» و یک هشدار می‌آمد. */
   const auto = !!opts.auto;
   if (S.mode === "off") {
     if (auto) return false;
     const now = Date.now();
-    addConsole("warn", "⛔ ارسال نشد («" + text + "») — ابتدا متصل شو یا شبیه‌ساز را روشن کن");
+    addConsole("warn", "⛔ ارسال نشد («" + clean + "») — ابتدا متصل شو یا شبیه‌ساز را روشن کن");
     if (now - S.lastWarnAt > 3000) {
       toast("ابتدا به آردوینو وصل شو یا شبیه‌ساز را روشن کن", "warn");
       S.lastWarnAt = now;
     }
     return false;
   }
-  if (text.trim().toLowerCase() === "status") S._statusFromPoll = auto;
+  /* سازگاری با فریم‌ور قدیمی: قبل از home در حالت ESTOP، ابتدا reset بفرست */
+  if (!auto && !opts._resetPreSent && S.mode === "serial" && S.legacyFw &&
+      S.state === "ESTOP" && /^home(?:\s+\d+)?$/i.test(clean)) {
+    send(Cmd.reset(), { auto: true, _resetPreSent: true });
+  }
+  if (clean.toLowerCase() === "status") S._statusFromPoll = auto;
   if (auto) {
-    /* اکوی خودِ دستورِ poll («> status» / «> pos») هم چاپ نشود — همان اکوها
-       بودند که کنسول را ثانیه‌ای چند خط پر می‌کردند و دستوراتِ کاربر را
-       از دید می‌بردند. */
-    S._autoEcho = text.trim().toLowerCase();
+    S._autoEcho = clean.toLowerCase();
     S._autoEchoAt = Date.now();
   } else {
     S._autoEcho = null;   /* دستورِ دستی: اکویش دیده شود */
   }
-  if (!auto) {
-    addConsole("tx", "» " + text);
-    addFeed("tx", "» " + text);
-    /* دستورِ دستی یعنی کاربر می‌خواهد جوابش را ببیند: هر بی‌صداکردنی را
-       بردار، و لحظه‌ای poll نکن تا پاسخِ خودش لای پاسخِ poll نپرد. */
+  if (!auto && !opts._retry) {
+    addConsole("tx", "» " + clean);
+    addFeed("tx", "» " + clean);
     S._pollBlock = false;
     S.manualAt = Date.now();
-    if (/^pos\b/i.test(text.trim())) { S._posManual = true; S._posManualAt = Date.now(); }  /* همان یک خط POS (و GRIP چسبیده‌اش) را نشان بده */
+    S._lastSentCmd = clean;
+    S._lastSentAt = Date.now();
+    S._crcRetries = 0;
+    if (/^pos\b/i.test(clean)) { S._posManual = true; S._posManualAt = Date.now(); }
+    if (/^ack(?:\s+(on|off))?$/i.test(clean)) { S._ackProbeAt = Date.now(); }
   }
   if (S.mode === "serial") {
-    S.serial.write(text).catch((e) => {
+    const wire = (S.crcCapable && !opts._plain) ? FW.frameCmd(clean) : clean;
+    S.serial.write(wire).catch((e) => {
+      if (S.mode !== "serial" || SerialLink._isDeviceLostError(e)) return;
       addConsole("err", "!! خطای ارسال: " + e.message);
       toast("خطای ارسال: " + e.message, "err");
     });
+    if (!auto && S.localAckMode && !/^(ack|pos|status)\b/i.test(clean)) {
+      addConsole("rx", `>> ACK: ${clean} - sent (local)`);
+    }
   } else if (S.sim) {
-    S.sim.handle(text);
+    S.sim.handle(clean);
   }
   return true;
 }
@@ -285,38 +306,27 @@ function rxLine(line, fromSim = false) {
   if (BOARD_MARKERS.test(trimmed)) S._sawBoardText = true;
   const isPosSync = /^>>\s*POS\s/.test(trimmed);
   const isGripSync = /^>>\s*GRIP\s/.test(trimmed);   /* v1.0.42: جفتِ POS */
+  const isCrcErr = /^!!\s*CRC_ERR\b/.test(trimmed);
 
-  /* ---------- کنسول: فقط چیزی که خودِ کاربر خواسته ----------
-     پرسش‌های خودکار (status با نرخِ انتخابی + pos سه بار در ثانیه) همیشه
-     فرستاده می‌شوند و پاسخشان کامل **پردازش** می‌شود (اسلایدرها، کارت‌ها،
-     نقطه‌ی XYZ، وضعیت هوم) ولی **چاپ نمی‌شود**. وگرنه کنسول سریال هر
-     ثانیه با یک بلوکِ سیزده‌خطی و سه خط POS پر می‌شد و دستوراتی که خودِ
-     کاربر تایپ می‌کند فوراً از دید بیرون می‌رفت.
-     دستورِ دستی فرق دارد: اگر خودت «status» یا «pos» تایپ کنی، همان یک
-     پاسخِ همان لحظه کامل نشانت داده می‌شود. */
   const RE_STATUS_HEADER = /^=*\s*System Status/;
   const RE_STATUS_FOOTER = /^={6,}$/;   /* هر ردیفِ بلندِ «=» بلوک را می‌بندد */
-  const RE_BLOCK_BREAKER = /^(Moving |>> |!!|Format:|Invalid|Unknown|Saved |Loaded |Slot )/;
+  const RE_BLOCK_BREAKER = /^(Moving |>> (?!POS\b|GRIP\b)|!!(?!\s*EMERGENCY STOP ACTIVE)|Format:|Invalid|Unknown|Saved |Loaded |Slot )/;
   /* اکوی دستوری که خودِ GUI فرستاده (poll) — نه اکوی دستورِ کاربر */
   const echoOf = /^>(?!>)\s*(.+)$/.exec(trimmed);
   const isAutoEcho = !!echoOf && S._autoEcho != null &&
     Date.now() - (S._autoEchoAt || 0) < 1500 &&
     echoOf[1].trim().toLowerCase() === S._autoEcho;
 
-  /* وقتی هومینگ تمام شد، اسلایدرِ جوینت‌های هوم‌شده فوراً صفر شود —
-     بدون معطلی برای poll بعدی. (J5 هم صفر است: آفست ۹۰ درجه‌اش همان‌جا
-     صفر شده، پس عددِ برد هم صفر گزارش می‌شود.) */
   if (/^>>\s*ALL JOINTS HOMED/i.test(trimmed)) zeroHomedSliders();
 
   const ev = Parse.line(line);
 
   /* بلوک status */
-  if (line.trim().startsWith(">> Ack mode ON")) setAckUI(true);
-  else if (line.trim().startsWith(">> Ack mode OFF")) setAckUI(false);
+  if (trimmed.startsWith(">> Ack mode ON")) { S.ackOn = true; S.localAckMode = false; setAckUI(true); }
+  else if (trimmed.startsWith(">> Ack mode OFF")) { S.ackOn = false; S.localAckMode = false; setAckUI(false); }
 
   if (RE_STATUS_HEADER.test(trimmed)) {
     S.inStatus = true;
-    /* بلوکی که poll خواسته چاپ نمی‌شود؛ بلوکی که کاربر خواسته چرا */
     S._pollBlock = S._statusFromPoll === true;
     S._statusFromPoll = false;
     S._blockLines = 0;
@@ -333,6 +343,9 @@ function rxLine(line, fromSim = false) {
     if (show) addConsole("rx", line);
     S.demo = S.tmpDemo || { running: false, step: 0, total: FW.DEMO_MOVES.length };
     S.sleeping = S.tmpSleep;
+    if (S.mode === "serial" && (S.posUnsupported || !S.sawPosLine)) {
+      applyJointPos(S.axes.map((a) => a.deg));
+    }
     renderStats();
     renderEnergy();
     renderSlots();
@@ -342,15 +355,12 @@ function rxLine(line, fromSim = false) {
     /* داخلِ بلوکِ poll: فقط پردازش، بدون چاپ */
     S._blockLines = (S._blockLines || 0) + 1;
     if (S._blockLines > 30 || RE_BLOCK_BREAKER.test(trimmed)) {
-      /* سوپاپ اطمینان: یک پاسخِ واقعی (خطا/حرکت/…) یا بلوکِ بیش‌ازحد بلند
-         بی‌صداکردن را می‌شکند تا هیچ‌وقت چیزی پنهان نماند. */
       S.inStatus = false;
       S._pollBlock = false;
-      addConsole("rx", line);
-      return;
+      if (!isCrcErr) addConsole("rx", line);
     }
-  } else if (isAutoEcho) {
-    /* «> status» و «> pos» ی که poll فرستاده: بی‌صدا */
+  } else if (isAutoEcho || isCrcErr) {
+    /* «> status» و «> pos» ی که poll فرستاده یا CRC_ERR بازپخش‌شده: بی‌صدا */
   } else if (isPosSync) {
     /* خط POS هیچ‌وقت چاپ نمی‌شود — مگر یک «pos» دستیِ خودِ کاربر.
        پرچم اینجا پاک نمی‌شود: خط GRIP بلافاصله بعدش می‌آید و مال همان
@@ -374,7 +384,7 @@ function rxLine(line, fromSim = false) {
       a.steps = ev.steps; a.deg = ev.deg; a.homed = ev.homed;
       a.enabled = ev.enabled; a.moving = ev.moving; a.endstop = ev.endstop;
       renderAxisCard(ev.axis);
-      viz.setAngles(S.axes.map((x) => x.deg));
+      viz.setAngles(S.axes.map((x) => x.deg), S.mode === "sim");
       break;
     }
     case "state": setStateUI(ev.key); break;
@@ -397,7 +407,7 @@ function rxLine(line, fromSim = false) {
       break;
     case "posLoaded":
       toast(`اسلات ${ev.slot} فراخوانی شد — بازو در حرکت`, "info");
-      setTimeout(() => send(Cmd.status()), 900);
+      setTimeout(() => send(Cmd.status(), { auto: true }), 900);
       break;
     case "slotEmpty": toast(`اسلات ${ev.slot} خالی است`, "warn"); break;
     case "slotsListStart": S.pendingSlots = {}; break;
@@ -452,18 +462,53 @@ function rxLine(line, fromSim = false) {
       S.demo.running = false;
       break;
     case "pos":                       /* v1.0.36: همگام‌سازی اسلایدرها از سمت برد */
+      S.sawPosLine = true;
+      enablePosPollIfNeeded();
       applyJointPos(ev.deg);
       break;
     case "grip":                      /* v1.0.42: همگام‌سازی اسلایدر پنجه */
       applyGripPos(ev.deg);
       break;
+    case "caps":
+      S.caps = new Set(ev.caps);
+      S.crcCapable = S.caps.has("CRC8");
+      S.ackCapable = S.caps.has("ACK");
+      if (S.caps.has("POS")) {
+        S.sawPosLine = true;
+        enablePosPollIfNeeded();
+      }
+      break;
+    case "ackMode":
+      S.ackOn = ev.on;
+      S.localAckMode = false;
+      setAckUI(ev.on);
+      break;
+    case "ackExec":
+      addFeed("rx-ok", "✓ ACK: " + ev.cmd);
+      break;
+    case "crcError":
+      if (S.mode === "serial" && S._lastSentCmd &&
+          Date.now() - (S._lastSentAt || 0) < 1500 &&
+          (S._crcRetries || 0) < 2) {
+        S._crcRetries = (S._crcRetries || 0) + 1;
+        send(S._lastSentCmd, { _retry: true });
+      } else {
+        addConsole("warn", "!! نویز سریال باعث خطای CRC شد — فرمان را دوباره بفرست");
+        toast("نویز سریال (CRC_ERR)", "warn");
+      }
+      break;
+    case "axisHomed":
+      toast("✅ محور هوم شد", "ok");
+      break;
     case "fw":                        /* v1.0.38: گیت نسخهٔ فریم‌ور */
       S.fwVersion = ev.version;
-      if (!FW.versionOk(ev.version) && !S._fwWarned) {
+      S.legacyFw = !FW.versionOk(ev.version);
+      enablePosPollIfNeeded();
+      if (S.legacyFw && !S._fwWarned) {
         S._fwWarned = true;
-        toast(`فریم‌ور برد قدیمی است (v${ev.version}) — فیکس‌های E-STOP/J2/هوم نیاز به v${FW.EXPECTED_FW} دارند. firmware/RobotArm_Firmware/ را فلش کنید.`, "err", 9000);
+        toast(`فریم‌ور برد v${ev.version} است — v${FW.EXPECTED_FW}+ توصیه می‌شود (حالت سازگاری فعال شد).`, "warn", 7000);
         const h = $("portHint");
-        if (h) h.innerHTML = `<b style="color:#ff9b9e">⚠ فریم‌ور برد قدیمی است (v${ev.version})</b> — برای توقف اضطراری لحظه‌ای، J2 نرم و هوم پس از E-STOP، فریم‌ور v${FW.EXPECTED_FW} را از <b>firmware/RobotArm_Firmware/</b> روی Mega فلش کن و دوباره وصل شو.`;
+        if (h) h.innerHTML = `<b style="color:#ff9b9e">⚠ فریم‌ور برد قدیمی است (v${ev.version})</b> — برای CRC ضدنویز و ACK سخت‌افزاری، فریم‌ور v${FW.EXPECTED_FW} را از <b>firmware/RobotArm_Firmware/</b> روی Mega فلش کن.`;
       }
       break;
     case "rangeError":
@@ -472,6 +517,13 @@ function rxLine(line, fromSim = false) {
     case "unknown":
       /* اگر این «ناشناخته» مالِ poll همگام‌سازی است، خاموشش کن و هشدار نده */
       if (disablePosIfUnsupported()) break;
+      if (S._ackProbeAt && Date.now() - S._ackProbeAt < 1500) {
+        S._ackProbeAt = 0;
+        S.localAckMode = !!S.ackOn;
+        setAckUI(S.localAckMode);
+        addConsole("sys", `[SYS] فریم‌ور برد دستور ack ندارد — حالت تاییدیه محلی ${S.localAckMode ? "روشن" : "خاموش"} شد`);
+        break;
+      }
       toast("دستور ناشناخته — راهنما را ببین", "warn");
       break;
     case "homingStart": toast("هومینگ هوشمند شروع شد…", "info"); break;
@@ -636,6 +688,23 @@ function setAckUI(on) {
 
 function setMode(mode) {
   S.mode = mode;
+  document.body.classList.toggle("sim-mode", mode === "sim");
+  if (mode === "off") {
+    for (const k in _jtPending) {
+      if (_jtPending[k] && _jtPending[k].t) clearTimeout(_jtPending[k].t);
+      _jtPending[k] = null;
+    }
+    if (_gripLiveT) { clearTimeout(_gripLiveT); _gripLiveT = null; }
+    S.caps = null;
+    S.crcCapable = false;
+    S.ackCapable = false;
+    S.ackOn = false;
+    S.localAckMode = false;
+    S.sawPosLine = false;
+    S.legacyFw = false;
+    S.fwVersion = null;
+    S._fwWarned = false;
+  }
   renderConnCard();
   const led = $("led");
   led.className = "led" + (mode === "serial" ? " on" : mode === "sim" ? " sim" : "");
@@ -650,8 +719,12 @@ function setMode(mode) {
 function startSim() {
   if (S.mode === "serial") { toast("اول اتصال سریال را قطع کن", "warn"); return; }
   S.sim = new SimFirmware((l) => rxLine(l, true));
+  S.ackOn = false;
+  S.localAckMode = false;
+  setAckUI(false);
   setMode("sim");
   setStateUI("INIT");
+  syncSimFrame(true);
   /* بنر راه‌اندازی مثل خود آردوینو */
   ["======================================",
    "5 DOF Robot Arm - TEST MODE (No ROS)",
@@ -703,15 +776,10 @@ async function toggleSerial() {
 
 S.serial.onConnect = (baud) => {
   setMode("serial");
-  /* «پورت باز شد» نه «وصل شد»: پالسِ DTR/RTS موقعِ باز‌شدن، برد را ریست
-     می‌کند (دقیقاً مثلِ Arduino IDE و پلِ دسکتاپ)، پس بنرِ بوت حدودِ
-     ۱٫۵ ثانیه بعد می‌آید — نه بلافاصله. تا آن لحظه حتی یک بایت هم
-     از برد نرسیده، پس گفتنِ «وصل شدی 🎉» گمراه‌کننده است. */
   addConsole("sys", `[SYS] پورت باز شد @ ${baud} — برد ریست شد و در حالِ بالا آمدن است…`);
   addFeed("rx-ok", "🔗 پورت باز شد @" + baud);
   toast("پورت باز شد — منتظرِ پاسخِ برد…", "ok");
   setStateUI("INIT");
-  /* مبدأِ سنجشِ «برد ساکت است» — بدونِ آن هیچ عیب‌یابی‌ای در کار نیست */
   S._connAt = Date.now(); S._rxWarned = false; S._sawBoardText = false; S._diagDone = false;
   try {
     const info = S.serial.port && S.serial.port.getInfo ? S.serial.port.getInfo() : {};
@@ -719,26 +787,40 @@ S.serial.onConnect = (baud) => {
   } catch (e) {}
   setAckUI(false); /* برد موقع اتصال ریست شده — ack به پیش‌فرض (خاموش) برگشته */
   renderConnCard();
-  /* دو سلام، نه یکی:
-     · ۶۰۰ms → بردی که ریست نشده و از قبل اجرا می‌شد همین را جواب می‌دهد
-     · ۳۰۰۰ms → بعد از پنجره‌ی بوت‌لودر و delay(500) داخلِ setup()؛ بردی که
-       با پالسِ DTR ریست شده **فقط** به این یکی جواب می‌دهد (سلامِ ۶۰۰ms را
-       خودِ بوت‌لودر می‌خورد). بدونِ آن GUI هرگز با برد همگام نمی‌شد. */
   setTimeout(() => { if (S.mode === "serial") send(Cmd.status(), { auto: true }); }, 600);
   setTimeout(() => { if (S.mode === "serial") send(Cmd.status(), { auto: true }); }, 3000);
 };
-S.serial.onDisconnect = () => {
-  if (S.mode === "serial") setMode("off");
+S.serial.onDisconnect = (info) => {
+  const was = S.mode === "serial";
+  if (was) setMode("off");
   addConsole("sys", "[SYS] اتصال قطع شد");
-
+  if (was && info && info.unexpected) {
+    toast("اتصال آردوینو قطع شد", "warn", 3500);
+  }
   renderConnCard();
 };
 S.serial.onLine = (l) => rxLine(l);
-S.serial.onError = (m) => { addConsole("err", "!! " + m); toast(m, "err"); };
+S.serial.onError = (m) => {
+  if (S.mode !== "serial") return;
+  if (SerialLink._isDeviceLostError({ message: m })) return;
+  const now = Date.now();
+  if (S._lastSerialErrMsg === m && now - (S._lastSerialErrAt || 0) < 3000) return;
+  S._lastSerialErrMsg = m;
+  S._lastSerialErrAt = now;
+  addConsole("err", "!! " + m);
+  toast(m, "err");
+};
 
 /* ============================================================
  * استعلام وضعیت (Polling)
  * ============================================================ */
+function enablePosPollIfNeeded() {
+  if (S.mode !== "serial" || S.posUnsupported || S.posTimer) return;
+  if (S.sawPosLine || S.fwVersion || (S.caps && S.caps.has("POS"))) {
+    S.posTimer = setInterval(pollPos, 330);
+  }
+}
+
 function restartPoll() {
   /* هر اتصال تازه یک شانس دوباره به کانال POS می‌دهد: شاید در این فاصله
      فریم‌ور برد را فلش کرده باشی. */
@@ -747,13 +829,10 @@ function restartPoll() {
   S.pollTimer = null;
   if (S.posTimer) clearInterval(S.posTimer);
   S.posTimer = null;
+  if (S.mode === "off") return;
   const v = parseInt($("selPoll").value, 10);
-  if (v > 0 && S.mode !== "off") S.pollTimer = setInterval(pollStatus, v);
-  /* همگام‌سازی اسلایدرها با برد، مستقل از نرخ status: «pos» یک خط کوچک
-     است و echo ندارد، پس ۳ بار در ثانیه پرسیدنش کنسول را شلوغ نمی‌کند.
-     این‌طور اگر حرکت را از جای دیگری بدهی (تایپ در کنسول، Teach، تایمر،
-     ماکرو) اسلایدرها همان‌جا دنبالش می‌روند. */
-  if (S.mode !== "off") S.posTimer = setInterval(pollPos, 330);
+  if (v > 0) S.pollTimer = setInterval(pollStatus, v);
+  if (S.mode === "serial") enablePosPollIfNeeded();
 }
 
 /* بردی که فریم‌ور قدیمی دارد «pos» را نمی‌شناسد. به‌محضِ فهمیدنش کانال
@@ -773,14 +852,14 @@ function disablePosIfUnsupported() {
 
 function pollStatus() {
   if (S.mode === "off") return;
-  /* تا یک لحظه بعد از دستورِ دستیِ کاربر poll نکن: پاسخِ خودش باید کامل و
-     خوانا در کنسول بنشیند و با پاسخِ poll قاطی نشود. */
+  if (S.inStatus) return;
   if (Date.now() - (S.manualAt || 0) < 900) return;
   send(Cmd.status(), { auto: true });
 }
 
 function pollPos() {
-  if (S.mode === "off") return;
+  if (S.mode !== "serial") return;
+  if (S.inStatus) return;
   if (Date.now() - (S.manualAt || 0) < 900) return;
   /* drag-safe: وسط کار با اسلایدر/کادر عدد، عدد زیر دست کاربر نپرد */
   const ae = document.activeElement;
@@ -940,17 +1019,24 @@ function buildAxisCards() {
 
 function renderAxisCard(i) {
   const ax = FW.AXES[i], a = S.axes[i];
-  $("axDeg" + i).textContent = a.deg.toFixed(1) + "°";
-  $("axSteps" + i).textContent = a.steps + " steps";
-  const pct = Math.max(0, Math.min(100, ((a.deg - ax.min) / (ax.max - ax.min)) * 100));
-  $("axBar" + i).style.width = pct + "%";
-  const fl = (txt, ok) => `<span class="flag ${ok ? "y" : "n"}">${txt}</span>`;
-  $("axFlags" + i).innerHTML =
-    fl("هوم", a.homed) + fl("برق", a.enabled) +
-    (a.moving ? `<span class="flag info">حرکت</span>` : "") +
-    `<span class="flag ${a.endstop === "Open" ? "" : "n"}">ES:${a.endstop === "Open" ? "OK" : "Trig"}</span>`;
-  $("axisCard" + i).classList.toggle("moving", a.moving);
-  renderStats();
+  const degTxt = a.deg.toFixed(1) + "°";
+  const stTxt = a.steps + " steps";
+  const pct = Math.max(0, Math.min(100, ((a.deg - ax.min) / (ax.max - ax.min)) * 100)).toFixed(2) + "%";
+  const flagKey = `${a.homed ? 1 : 0}|${a.enabled ? 1 : 0}|${a.moving ? 1 : 0}|${a.endstop}`;
+  const degEl = $("axDeg" + i), stEl = $("axSteps" + i), barEl = $("axBar" + i);
+  if (degEl && degEl.textContent !== degTxt) degEl.textContent = degTxt;
+  if (stEl && stEl.textContent !== stTxt) stEl.textContent = stTxt;
+  if (barEl && barEl.style.width !== pct) barEl.style.width = pct;
+  if (a._flagKey !== flagKey) {
+    a._flagKey = flagKey;
+    const fl = (txt, ok) => `<span class="flag ${ok ? "y" : "n"}">${txt}</span>`;
+    $("axFlags" + i).innerHTML =
+      fl("هوم", a.homed) + fl("برق", a.enabled) +
+      (a.moving ? `<span class="flag info">حرکت</span>` : "") +
+      `<span class="flag ${a.endstop === "Open" ? "" : "n"}">ES:${a.endstop === "Open" ? "OK" : "Trig"}</span>`;
+    $("axisCard" + i).classList.toggle("moving", a.moving);
+    renderStats();
+  }
 }
 
 function renderStats() {
@@ -1021,10 +1107,25 @@ function buildJoints() {
     window.addEventListener("pointerup", () => { if (S.jHeld) S.jHeld[i] = false; });
     slider.addEventListener("pointercancel", () => { if (S.jHeld) S.jHeld[i] = false; });
     slider.addEventListener("blur", () => { if (S.jHeld) S.jHeld[i] = false; });
-    slider.addEventListener("input", () => sync(+slider.value, true));
+    slider.addEventListener("input", () => {
+      const v = sync(+slider.value, true);
+      if ($("swLive") && $("swLive").checked) {
+        if (S.mode === "sim" && S.sim) {
+          S.sim.streamAxisDeg(i, S.degMode ? v : Kin.stepsToDeg(i, v));
+        } else if (S.mode === "serial") {
+          sendJointLive(i, v);
+        }
+      }
+    });
     slider.addEventListener("change", () => {
       const v = sync(+slider.value, true);
-      if ($("swLive").checked) sendJointLive(i, v);
+      if ($("swLive") && $("swLive").checked) {
+        if (S.mode === "sim" && S.sim) {
+          S.sim.streamAxisDeg(i, S.degMode ? v : Kin.stepsToDeg(i, v));
+        } else {
+          sendJointLive(i, v);
+        }
+      }
     });
     num.addEventListener("change", () => {
       const v = sync(+num.value || 0, false);
@@ -1049,16 +1150,14 @@ function applyJointPos(deg5) {
     sl.value = v;
     sl.style.setProperty("--val", (((v - +sl.min) / (+sl.max - +sl.min)) * 100) + "%");
     if (num && document.activeElement !== num) num.value = S.degMode ? deg.toFixed(1) : Math.round(v);
-    /* کارت محور هم از همین کانال به‌روز شود (نه فقط از status)، تا عددِ
-       روی کارت با اسلایدر یکی بماند. */
     const a = S.axes[i];
     if (a && Math.abs(a.deg - deg) > 0.05) {
       a.deg = deg;
       a.steps = Math.round(Kin.degToSteps(i, deg));
       renderAxisCard(i);
     }
-    if (S.viz) viz.setAngles(deg5);
   }
+  viz.setAngles(deg5, S.mode === "sim");
 }
 
 /* v1.0.36: coalescer like the desktop - max ~2 commands per gesture */
@@ -1117,10 +1216,19 @@ function buildGripper() {
   window.addEventListener("pointerup", () => { S.gripHeld = false; });
   slider.addEventListener("pointercancel", () => { S.gripHeld = false; });
   slider.addEventListener("blur", () => { S.gripHeld = false; });
-  slider.addEventListener("input", () => sync(+slider.value, true));
+  slider.addEventListener("input", () => {
+    const v = sync(+slider.value, true);
+    if ($("swLive") && $("swLive").checked) {
+      if (S.mode === "sim" && S.sim) S.sim.streamGripDeg(v);
+      else if (S.mode === "serial") sendGripLive(v);
+    }
+  });
   slider.addEventListener("change", () => {
     const v = sync(+slider.value, true);
-    if ($("swLive").checked) sendGripLive(v);
+    if ($("swLive") && $("swLive").checked) {
+      if (S.mode === "sim" && S.sim) S.sim.streamGripDeg(v);
+      else sendGripLive(v);
+    }
   });
   num.addEventListener("change", () => {
     const v = sync(+num.value || 0, false);
@@ -1732,19 +1840,58 @@ function renderEnergy() {
 }
 
 /* ============================================================
- * حلقه‌ی اصلی
+ * حلقه‌ی اصلی + همگام‌سازی ۶۰ فریم‌برثانیه‌ی شبیه‌ساز
  * ============================================================ */
+function syncSimFrame(force = false) {
+  if (S.mode !== "sim" || !S.sim) return;
+  const sim = S.sim;
+  if (force || S.state !== sim.state) setStateUI(sim.state);
+  if (force || S.sleeping !== sim.sleeping || S.autoSleep !== sim.autoSleep) {
+    S.sleeping = sim.sleeping;
+    S.autoSleep = sim.autoSleep;
+    renderEnergy();
+  }
+  const degs = sim.getAnglesDeg();
+  const targDegs = sim.target.map((st, i) => st / FW.AXES[i].stepsPerDeg);
+  viz.setTargets(targDegs);
+  let posChanged = force;
+  for (let i = 0; i < 5; i++) {
+    const a = S.axes[i];
+    const st = Math.round(sim.pos[i]);
+    const dg = degs[i];
+    const mov = Math.abs(sim.pos[i] - sim.target[i]) > 0.05 || !!sim.traj;
+    const homed = sim.homed[i];
+    const en = sim.enabled[i];
+    if (force || Math.abs(a.deg - dg) > 0.02 || a.steps !== st ||
+        a.homed !== homed || a.enabled !== en || a.moving !== mov) {
+      a.deg = dg;
+      a.steps = st;
+      a.homed = homed;
+      a.enabled = en;
+      a.moving = mov;
+      renderAxisCard(i);
+      posChanged = true;
+    }
+  }
+  if (posChanged) applyJointPos(degs);
+  else viz.setAngles(degs, true);
+  const g = sim.getGripDeg();
+  if (force || S.gripDeg === null || Math.abs((S.gripDeg || 0) - g) > 0.05) {
+    applyGripPos(g);
+  }
+}
+
 let _lastT = performance.now();
 let _hudT = 0;
 function mainLoop(t) {
   const dt = Math.min(100, t - _lastT);
   _lastT = t;
-  if (S.sim) S.sim.tick();
+  if (S.sim) {
+    S.sim.tick(dt / 1000);
+    syncSimFrame(false);
+  }
   viz.frame(dt);
-  /* HUD کنار بصری‌ساز (X/Y/Z/⌀) قبلاً به هیچ کدی وصل نبود و برای همیشه
-     «—» نشان می‌داد. حالا از FK همان زوایا پر می‌شود (۴ بار در ثانیه
-     تا layout بیهوده سنگین نشود). */
-  if (t - _hudT > 250) { _hudT = t; updateHud(); }
+  if (t - _hudT > 100) { _hudT = t; updateHud(); }
   requestAnimationFrame(mainLoop);
 }
 
@@ -1800,8 +1947,11 @@ function init() {
   $("btnAck").onclick = () => {
     if (S.mode === "off") { toast("اول به آردوینو وصل شو یا شبیه‌ساز را روشن کن", "warn"); return; }
     const on = !$("btnAck").classList.contains("on");
+    S.ackOn = on;
     setAckUI(on); /* بازخورد فوری — جواب برد دوباره همگامش می‌کند */
-    send(on ? "ack on" : "ack off");
+    if (on) toast("تاییدیه روشن شد — برد پس از هر دستور >> ACK می‌فرستد", "ok", 3500);
+    else toast("تاییدیه خاموش شد — خروجی فشرده‌ی سریال", "info", 3000);
+    send(Cmd.ack(on));
   };
   $("btnScanPorts").onclick = toggleSerial;   /* در مرورگر، اسکن همان چوزر native است */
   $("btnDiscPort").onclick = () => { if (S.mode === "serial") S.serial.disconnect(); };

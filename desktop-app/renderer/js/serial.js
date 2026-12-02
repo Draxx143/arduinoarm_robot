@@ -29,6 +29,70 @@ class SerialLink {
      * باشد (یا readyWaitMs گذشته باشد) — مثلِ «R:» در پلِ پایتون. */
     this._sawBanner = false;
     this.readyWaitMs = 5000;
+    this._closing = false;
+    this._onNavDisconnect = (ev) => {
+      if (!this.connected) return;
+      if (ev && ev.target && this.port && ev.target !== this.port) return;
+      this._handleDeviceLost();
+    };
+  }
+
+  static _isDeviceLostError(err) {
+    if (!err) return false;
+    const name = String(err.name || "");
+    if (name === "NetworkError" || name === "NotFoundError" || name === "InvalidStateError") {
+      return true;
+    }
+    const msg = String(err.message || err || "");
+    return /device has been lost|disconnected|unplugged|port is not open|port not open|the port is closed|input\/output error|no such device|broken pipe|aborted|device.*not functioning|getoverlappedresult/i.test(msg);
+  }
+
+  static _sanitizeLine(raw) {
+    return String(raw || "").replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\uFFFD]/g, "");
+  }
+
+  _attachDisconnectListeners(port) {
+    try {
+      if (typeof navigator !== "undefined" && navigator.serial &&
+          typeof navigator.serial.addEventListener === "function") {
+        navigator.serial.addEventListener("disconnect", this._onNavDisconnect);
+      }
+    } catch (e) {}
+    try {
+      if (port && typeof port.addEventListener === "function") {
+        port.addEventListener("disconnect", this._onNavDisconnect);
+      }
+    } catch (e) {}
+  }
+
+  _detachDisconnectListeners(port) {
+    try {
+      if (typeof navigator !== "undefined" && navigator.serial &&
+          typeof navigator.serial.removeEventListener === "function") {
+        navigator.serial.removeEventListener("disconnect", this._onNavDisconnect);
+      }
+    } catch (e) {}
+    try {
+      if (port && typeof port.removeEventListener === "function") {
+        port.removeEventListener("disconnect", this._onNavDisconnect);
+      }
+    } catch (e) {}
+  }
+
+  async _handleDeviceLost() {
+    if (!this.connected || this._closing) return;
+    this._closing = true;
+    this.connected = false;
+    const port = this.port;
+    const reader = this.reader;
+    this.port = null;
+    this.reader = null;
+    this._detachDisconnectListeners(port);
+    try { if (reader) await reader.cancel(); } catch (e) {}
+    try { if (reader) reader.releaseLock(); } catch (e) {}
+    try { if (port) await port.close(); } catch (e) {}
+    this._closing = false;
+    if (this.onDisconnect) this.onDisconnect({ unexpected: true });
   }
 
   get activeLabel() { return this._activeLabel; }
@@ -95,8 +159,10 @@ class SerialLink {
 
     this.port = port;
     this.connected = true;
+    this._closing = false;
     this._buff = "";
     this._sawBanner = false;
+    this._attachDisconnectListeners(port);
     await this._assertLines(port);
     /* ترتیب مهم است: حلقه‌ی خواندن **پیش از** onConnect شروع می‌شود. اگر
      * هندلری در onConnect استثنا بدهد، قبلاً پورت باز می‌ماند ولی هیچ
@@ -170,7 +236,8 @@ class SerialLink {
   }
 
   async _readLoop() {
-    const dec = new TextDecoder();
+    const dec = new TextDecoder("utf-8", { fatal: false });
+    let lostDevice = false;
     try {
       while (this.port && this.port.readable && this.connected) {
         this.reader = this.port.readable.getReader();
@@ -180,10 +247,14 @@ class SerialLink {
             if (done) break;
             this.rxCount += value.length;
             this._buff += dec.decode(value, { stream: true });
+            if (this._buff.length > 8192) {
+              this._buff = this._buff.slice(-2048);
+            }
             let idx;
             while ((idx = this._buff.search(/[\r\n]/)) !== -1) {
-              const line = this._buff.slice(0, idx).replace(/\r/g, "");
+              const rawLine = this._buff.slice(0, idx).replace(/\r/g, "");
               this._buff = this._buff.slice(idx + 1);
+              const line = SerialLink._sanitizeLine(rawLine);
               /* دست‌دادنِ بوت (غیرفعال/منفعل): همه‌ی بایت‌ها مثلِ قبل به
                * onLine می‌رسند؛ این فقط برای _waitForBanner علامت می‌گذارد. */
               if (line.indexOf("AXIS-5 Firmware") !== -1 ||
@@ -192,39 +263,67 @@ class SerialLink {
             }
           }
         } catch (e) {
-          if (this.connected && this.onError) this.onError("Read error: " + e.message);
+          if (!this.connected || this._closing) break;
+          if (SerialLink._isDeviceLostError(e) || !this.port || !this.port.readable) {
+            lostDevice = true;
+            break;
+          }
+          if (this.onError) this.onError("Read error: " + e.message);
           break;
         } finally {
-          try { this.reader.releaseLock(); } catch (e) {}
+          try { if (this.reader) this.reader.releaseLock(); } catch (e) {}
         }
       }
-    } finally { /* noop */ }
+    } finally {
+      if (this.connected && !this._closing && (lostDevice || !this.port || !this.port.readable)) {
+        await this._handleDeviceLost();
+      }
+    }
   }
 
   async write(text) {
     if (!this.connected || !this.port || !this.port.writable) {
-      throw new Error("Port is not open");
+      if (this.connected) await this._handleDeviceLost();
+      return false;
     }
     const enc = new TextEncoder();
     const data = enc.encode(text + "\n");
-    const writer = this.port.writable.getWriter();
+    let writer = null;
     try {
+      writer = this.port.writable.getWriter();
       await writer.write(data);
       this.txCount += data.length;
+      return true;
+    } catch (e) {
+      try { if (writer) writer.releaseLock(); } catch (_) {}
+      writer = null;
+      if (SerialLink._isDeviceLostError(e) || !this.port || !this.port.writable) {
+        await this._handleDeviceLost();
+        return false;
+      }
+      throw e;
     } finally {
-      try { writer.releaseLock(); } catch (e) {}
+      try { if (writer) writer.releaseLock(); } catch (e) {}
     }
   }
 
   async disconnect() {
+    if (!this.connected && !this.port) return;
+    this._closing = true;
+    const wasConnected = this.connected;
     this.connected = false;
+    const port = this.port;
+    const reader = this.reader;
+    this._detachDisconnectListeners(port);
     try {
-      if (this.reader) { try { await this.reader.cancel(); } catch (e) {} }
-      if (this.port) { try { await this.port.close(); } catch (e) {} }
+      if (reader) { try { await reader.cancel(); } catch (e) {} }
+      if (reader) { try { reader.releaseLock(); } catch (e) {} }
+      if (port) { try { await port.close(); } catch (e) {} }
     } finally {
       this.port = null;
       this.reader = null;
-      if (this.onDisconnect) this.onDisconnect();
+      this._closing = false;
+      if (wasConnected && this.onDisconnect) this.onDisconnect({ unexpected: false });
     }
   }
 }
@@ -307,10 +406,19 @@ class IpcSerialLink {
       if (this.connected) {
         this.connected = false;
         this.id = null;
-        if (this.onDisconnect) this.onDisconnect();
+        if (this.onDisconnect) this.onDisconnect({ unexpected: true });
       }
     });
-    this.bridge.onError((m) => { if (this.connected && this.onError) this.onError(m); });
+    this.bridge.onError((m) => {
+      if (!this.connected) return;
+      if (SerialLink._isDeviceLostError({ message: m })) {
+        this.connected = false;
+        this.id = null;
+        if (this.onDisconnect) this.onDisconnect({ unexpected: true });
+        return;
+      }
+      if (this.onError) this.onError(m);
+    });
     if (this.bridge.onNotice) this.bridge.onNotice((m) => { if (this.onNotice) this.onNotice(m); });
   }
 
@@ -324,27 +432,42 @@ class IpcSerialLink {
       buf.set(this._pend);
       buf.set(bytes, this._pend.length);
       let start = 0;
+      const dec = new TextDecoder("utf-8", { fatal: false });
       for (let i = 0; i < buf.length; i++) {
         if (buf[i] === 10 || buf[i] === 13) {
           if (i > start) {
-            const line = new TextDecoder("utf-8").decode(buf.subarray(start, i));
+            const line = SerialLink._sanitizeLine(dec.decode(buf.subarray(start, i)));
             if (line.trim() && this.onLine) this.onLine(line);
           }
           start = i + 1;
         }
       }
       this._pend = buf.slice(start);
+      if (this._pend.length > 8192) {
+        this._pend = this._pend.slice(-2048);
+      }
     } catch (e) {
       if (this.onError) this.onError("decode: " + e.message);
     }
   }
 
   async write(text) {
-    if (!this.connected || this.id == null) throw new Error("Port is not open");
+    if (!this.connected || this.id == null) return false;
     const data = text + "\n";
-    this.txCount += data.length;
     const res = await this.bridge.write(this.id, data);
-    if (res && res.err) throw new Error(res.err);
+    if (res && res.err) {
+      if (SerialLink._isDeviceLostError({ message: res.err })) {
+        if (this.connected) {
+          this.connected = false;
+          this.id = null;
+          if (this.onDisconnect) this.onDisconnect({ unexpected: true });
+        }
+        return false;
+      }
+      throw new Error(res.err);
+    }
+    this.txCount += data.length;
+    return true;
   }
 
   async disconnect() {
@@ -354,6 +477,6 @@ class IpcSerialLink {
       try { await this.bridge.close(this.id); } catch (e) {}
     }
     this.id = null;
-    if (was && this.onDisconnect) this.onDisconnect();
+    if (was && this.onDisconnect) this.onDisconnect({ unexpected: false });
   }
 }

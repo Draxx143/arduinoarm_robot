@@ -365,8 +365,9 @@ body.win-resizing, body.win-resizing * { cursor: nwse-resize !important; user-se
 .axis-card .bar i {
   display: block; height: 100%;
   background: repeating-linear-gradient(-55deg, var(--jc, var(--teal)) 0 7px, rgba(255,255,255,0.16) 7px 10px);
-  transition: width 0.4s;
+  transition: width 0.08s linear;
 }
+body.sim-mode .axis-card .bar i { transition: none; }
 .axis-card .flags { display: flex; gap: 4px; margin-top: 8px; flex-wrap: wrap; }
 .flag {
   font-size: 9px; font-weight: 800; letter-spacing: 0.08em; padding: 2px 7px; border-radius: 3px;

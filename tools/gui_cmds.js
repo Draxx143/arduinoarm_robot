@@ -43,6 +43,8 @@ const SAMPLES = {
   ik:          [100, 50, 50],
   fk:          [[10, 20, 30, 0, 0]],
   autoSleep:   [true],
+  ack:         [false],
+  trajLine:    [[10, 20, 10, 0, 0], 2.0],
 };
 
 function loadCmd(file) {

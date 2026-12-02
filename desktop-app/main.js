@@ -27,9 +27,10 @@ const pickRealPorts = portnames.pickRealPorts;
 
 /* نسخه‌ی فریم‌وری که این اپ انتظار دارد — باید با FIRMWARE_VERSION در
  * firmware/RobotArm_Firmware/Config.h یکی باشد (تستِ مرحله‌ی ۵ چک می‌کند). */
-const EXPECTED_FW = "1.0.43";
+const EXPECTED_FW = "1.0.44";
 const openSerialPorts = new Map();
 let serialSeq = 0;
+const RE_WIN_DISC = /device.*not functioning|device.*lost|getoverlappedresult|operation.*aborted|device.*not connected|input\/output error|no such device|broken pipe|the port is closed|access is denied/i;
 
 let win = null;
 let pendingPortCallback = null;
@@ -298,13 +299,25 @@ function createWindow() {
           }
         } catch (er2) {}
       }, 15);
-      sp.on("close", () => {
+      let closedNotified = false;
+      const notifyClosedOnce = () => {
+        if (closedNotified) return;
+        closedNotified = true;
         clearInterval(rec0.pump);
         openSerialPorts.delete(id);
         if (win && !win.isDestroyed()) win.webContents.send("serialport:closed", id);
+      };
+      sp.on("close", () => {
+        notifyClosedOnce();
       });
       sp.on("error", (er) => {
-        if (win && !win.isDestroyed()) win.webContents.send("serialport:error", String(er.message || er));
+        const msg = String((er && er.message) || er);
+        if (RE_WIN_DISC.test(msg) || !sp.isOpen) {
+          try { sp.close(); } catch (_) {}
+          notifyClosedOnce();
+          return;
+        }
+        if (win && !win.isDestroyed()) win.webContents.send("serialport:error", msg);
       });
       resolve({ id });
     });
@@ -312,8 +325,28 @@ function createWindow() {
   ipcMain.handle("serialport:write", (e, id, text) => {
     if (pybridge.has(id)) return Promise.resolve(pybridge.writeTo(id, text));
     const rec = openSerialPorts.get(Number(id));
-    if (!rec) return Promise.resolve({ err: "port not open" });
-    return new Promise((resolve) => rec.sp.write(String(text), (err) => resolve(err ? { err: String(err.message || err) } : {})));
+    if (!rec || !rec.sp || !rec.sp.isOpen) {
+      if (rec) {
+        clearInterval(rec.pump);
+        openSerialPorts.delete(Number(id));
+        if (win && !win.isDestroyed()) win.webContents.send("serialport:closed", Number(id));
+      }
+      return Promise.resolve({ err: "port not open" });
+    }
+    return new Promise((resolve) => rec.sp.write(String(text), (err) => {
+      if (err) {
+        const msg = String(err.message || err);
+        if (RE_WIN_DISC.test(msg) || !rec.sp.isOpen) {
+          clearInterval(rec.pump);
+          openSerialPorts.delete(Number(id));
+          try { rec.sp.close(); } catch (_) {}
+          if (win && !win.isDestroyed()) win.webContents.send("serialport:closed", Number(id));
+        }
+        resolve({ err: msg });
+      } else {
+        resolve({});
+      }
+    }));
   });
   ipcMain.handle("serialport:close", (e, id) => {
     if (pybridge.has(id)) { pybridge.closeSession(id); return Promise.resolve({}); }

@@ -3,32 +3,45 @@
  * https://github.com/Draxx143/arduinoarm_robot */
 /* ============================================================
  * sim.js — شبیه‌ساز فریم‌ور «RobotArm_Firmware.ino» در مرورگر
- * رفتار و قالب پیام‌ها دقیقاً مطابق کد آردوینو شبیه‌سازی شده تا
- * بتوانی کل GUI را بدون سخت‌افزار تست کنی.
+ * فیزیک حرکت پیوسته ۶۰ فریم بر ثانیه + هم‌خوانی ۱۰۰٪ با پروتکل v1.0.44
+ * (شامل CRC-8، حالت ACK، کانال POS/GRIP و گاردهای ایمنی)
  * ============================================================ */
 "use strict";
 
 class SimFirmware {
   constructor(onLine) {
     this.onLine = onLine;
-    this.bootAt = Date.now();
+    this.bootAt = this._monoNow();
     this.resetAll();
   }
 
+  _monoNow() {
+    return (typeof performance !== "undefined" && typeof performance.now === "function")
+      ? performance.now()
+      : Date.now();
+  }
+
   resetAll() {
-    this.pos = [0, 0, 0, 0, 0];        // استپ
+    this.ackMode = false;
+    this.pos = [0, 0, 0, 0, 0];        // استپ (اعشاری برای انتگرال‌گیری نرم ۶۰Hz)
     this.target = [0, 0, 0, 0, 0];
     this.vel = [0, 0, 0, 0, 0];
     this.enabled = [true, true, true, true, true];
     this.homed = [false, false, false, false, false];
+    this.homingOrder = [...FW.HOMING_ORDER];
     this.state = "INIT";
     this.profile = 1; // NORMAL
+    this.speedScale = 1.0;
+    this.axisMaxSpeed = FW.AXES.map((a) => a.maxSpeed);
+    this.axisAccel = FW.AXES.map((a) => a.accel);
+    this.axisHomeSpeed = FW.AXES.map((a) => a.homingSpeed);
     this.sleeping = false;
     this.autoSleep = false;
-    this.lastActivity = Date.now();
-    this.grip = FW.GRIP.def;        /* v1.0.42: زاویه‌ی فعلی پنجه (درجه) */
+    this._clockMs = this._monoNow();
+    this.lastActivity = this._clockMs;
+    this.grip = FW.GRIP.def;
     this.gripTarget = FW.GRIP.def;
-    this.gripVel = 0;               /* v1.0.43: سرعت فعلی پنجه (برای رمپ شتاب) */
+    this.gripVel = 0;
     this.gripOn = true;
 
     this.slots = new Array(FW.MAX_POSITIONS).fill(null);
@@ -44,96 +57,186 @@ class SimFirmware {
     this.demoRepeat = 0;
     this.lastDemoAt = 0;
 
+    this.traj = null;
+
     this.logEnabled = false;
     this.logRing = [];
 
     this.homingQueue = [];
-    this.homingPhase = null; // {phase:'seek'|'back', axis, until}
-    this.estopped = false;   /* v1.0.36: latch like Axis::_emergencyStop */
-    this.nudge = null;       /* v1.0.36: {stage:'out'|'hold'|'back'} J2/J3 choreography */
-    this._lastTick = Date.now();
+    this.homingPhase = null;
+    this.estopped = false;
+    this.nudge = null;
+    this._nudgeDone = false;
+    this._lastTick = this._clockMs;
   }
 
   /* ---------- ابزار ---------- */
   emit(line) { if (this.onLine) this.onLine(line); }
   emitMany(lines) { lines.forEach((l) => this.emit(l)); }
-  millis() { return Date.now() - this.bootAt; }
-  mult() { return FW.PROFILES[this.profile].mult; }
-  isMoving() { return this.pos.some((p, i) => p !== this.target[i]); }
+  millis() { return Math.max(0, Math.round(this._clockMs - this.bootAt)); }
+  mult() { return this.speedScale; }
+  isMoving() {
+    if (this.traj) return true;
+    return this.pos.some((p, i) => Math.abs(p - this.target[i]) > 0.05);
+  }
   allHomed() { return this.homed.every((h) => h); }
   setState(s) { this.state = s; }
 
+  getAnglesDeg() {
+    return this.pos.map((st, i) => st / FW.AXES[i].stepsPerDeg);
+  }
+
+  getGripDeg() {
+    return this.grip;
+  }
+
+  motionReady() {
+    if (this.estopped || this.state === "ESTOP") {
+      this.emit("!! E-STOP active - send 'reset' or 'home' first.");
+      return false;
+    }
+    if (this.state === "HOMING" || this.homingPhase) {
+      this.emit("!! Busy homing - wait or send 'stop' first.");
+      return false;
+    }
+    if (this.sleeping) {
+      this.emit("!! Sleeping - send 'wake' before moving");
+      return false;
+    }
+    return true;
+  }
+
   moveToAxis(i, steps) {
-    if (this.state === "ESTOP") { this.emit("!! E-STOP active - send 'reset' or 'home' first."); return; }
-    if (this.sleeping) { this.emit("!! Sleeping - send 'wake' before moving"); return; }
+    if (!this.motionReady()) return false;
     const a = FW.AXES[i];
     steps = Math.max(a.soft.min, Math.min(a.soft.max, Math.round(steps)));
+    this.traj = null;
     this.target[i] = steps;
-    this.lastActivity = Date.now();
+    this.lastActivity = this._clockMs;
+    return true;
   }
-  moveAll(steps5) { for (let i = 0; i < 5; i++) this.moveToAxis(i, steps5[i]); }
+
+  moveAll(steps5) {
+    if (!this.motionReady()) return false;
+    this.traj = null;
+    for (let i = 0; i < 5; i++) {
+      const a = FW.AXES[i];
+      this.target[i] = Math.max(a.soft.min, Math.min(a.soft.max, Math.round(steps5[i])));
+    }
+    this.lastActivity = this._clockMs;
+    return true;
+  }
+
+  /* استریم زنده برای کشیدن اسلایدرها در حالت شبیه‌ساز بدون پرکردن کنسول */
+  streamAxisDeg(axisIdx, deg) {
+    if (axisIdx < 0 || axisIdx >= 5) return false;
+    if (this.estopped || this.state === "ESTOP" || this.sleeping || !this.enabled[axisIdx]) {
+      return false;
+    }
+    const a = FW.AXES[axisIdx];
+    const clamped = Math.max(a.min, Math.min(a.max, +deg || 0));
+    const steps = Math.max(a.soft.min, Math.min(a.soft.max, Math.round(clamped * a.stepsPerDeg)));
+    this.demoRunning = false;
+    this.traj = null;
+    this.target[axisIdx] = steps;
+    this.lastActivity = this._clockMs;
+    return true;
+  }
+
+  streamGripDeg(deg) {
+    if (this.estopped || this.state === "ESTOP" || this.sleeping || !this.gripOn) return false;
+    const clamped = Math.max(FW.GRIP.min, Math.min(FW.GRIP.max, +deg || 0));
+    this.gripTarget = clamped;
+    this.lastActivity = this._clockMs;
+    return true;
+  }
 
   degToSteps(i, deg) { return Math.round(deg * FW.AXES[i].stepsPerDeg); }
 
-  /* v1.0.36: UI-sync channel - identical to the firmware */
   emitPosFromSteps(steps5) {
     const d = steps5.map((st, i) => (st / FW.AXES[i].stepsPerDeg).toFixed(1));
     this.emit(">> POS " + d.join(","));
-    this.emitGripCurrent();   /* v1.0.42: عین فریم‌ور — GRIP چسبیده به POS */
+    this.emitGripCurrent();
   }
   emitGripCurrent() { this.emit(">> GRIP " + this.grip.toFixed(1)); }
   gripReady() {
-    if (this.state === "ESTOP") { this.emit("!! E-STOP active - send 'reset' or 'home' first."); return false; }
-    if (this.sleeping) { this.emit("!! Sleeping - send 'wake' before moving"); return false; }
+    if (!this.motionReady()) return false;
     if (!this.gripOn) { this.emit("!! Gripper is DISABLED - send 'enable' first"); return false; }
     return true;
   }
   emitPosCurrent() { this.emitPosFromSteps(this.pos.map(Math.round)); }
-  emitPosTargetSingle(axis, steps) {
-    const cur = [...this.pos].map(Math.round);
-    cur[axis] = Math.round(steps);
-    this.emitPosFromSteps(cur);
-  }
 
-  /* ---------- حلقه‌ی زمانی (هر ~۵۰ms صدا زده می‌شود) ---------- */
-  tick() {
-    const now = Date.now();
-    const dt = Math.min(0.2, (now - this._lastTick) / 1000);
-    this._lastTick = now;
+  /* ---------- حلقه‌ی فیزیک ۶۰ فریم‌برثانیه ---------- */
+  tick(dtOverride) {
+    let dt;
+    if (typeof dtOverride === "number" && dtOverride >= 0) {
+      dt = Math.min(0.1, dtOverride);
+      this._clockMs += dt * 1000;
+      this._lastTick = this._clockMs;
+    } else {
+      const nowMono = this._monoNow();
+      dt = Math.min(0.05, Math.max(0, (nowMono - this._lastTick) / 1000));
+      this._lastTick = nowMono;
+      this._clockMs = nowMono;
+    }
+    const now = this._clockMs;
 
-    /* حرکت فیزیکی محورها با شیب شتاب */
-    for (let i = 0; i < 5; i++) {
-      const a = FW.AXES[i];
-      if (!this.enabled[i]) { this.vel[i] = 0; continue; }
-      /* محورِ در حال هوم را حلقه‌ی عادی جابه‌جا نمی‌کند */
-      if (this.homingPhase && this.homingPhase.axis === i) continue;
-      const diff = this.target[i] - this.pos[i];
-      if (diff === 0) { this.vel[i] = 0; continue; }
-      const maxV = a.maxSpeed * this.mult();
-      const acc = a.accel * this.mult();
-      let v = this.vel[i];
-      const dir = Math.sign(diff);
-      v += dir * acc * dt;
-      v = Math.max(-maxV, Math.min(maxV, v));
-      /* اگر در فاصله‌ی ترمز هستیم کمتر کنیم (شبه‌ذوزنجه) */
-      const stopDist = (v * v) / (2 * acc);
-      if (Math.abs(diff) <= stopDist) v = dir * Math.max(0, Math.sqrt(2 * acc * Math.abs(diff)));
-      const step = v * dt;
-      if (Math.abs(step) >= Math.abs(diff)) {
-        this.pos[i] = this.target[i];
-        this.vel[i] = 0;
-      } else {
-        this.pos[i] += step;
-        this.vel[i] = v;
+    if (this.traj) {
+      const elapsed = now - this.traj.startAt;
+      const u = Math.min(1, Math.max(0, elapsed / this.traj.durationMs));
+      const s = u * u * (3 - 2 * u);
+      for (let i = 0; i < 5; i++) {
+        if (!this.enabled[i]) continue;
+        const prev = this.pos[i];
+        const next = this.traj.startSteps[i] + (this.traj.endSteps[i] - this.traj.startSteps[i]) * s;
+        this.vel[i] = dt > 1e-6 ? (next - prev) / dt : 0;
+        this.pos[i] = next;
+        this.target[i] = this.traj.endSteps[i];
+      }
+      if (u >= 1) {
+        for (let i = 0; i < 5; i++) {
+          if (this.enabled[i]) this.pos[i] = this.traj.endSteps[i];
+          this.vel[i] = 0;
+        }
+        this.traj = null;
+      }
+    } else {
+      for (let i = 0; i < 5; i++) {
+        if (!this.enabled[i]) { this.vel[i] = 0; continue; }
+        if (this.homingPhase && this.homingPhase.axis === i) continue;
+        if (this.nudge && i === 1) continue;
+        const diff = this.target[i] - this.pos[i];
+        if (Math.abs(diff) <= 0.05) {
+          this.pos[i] = this.target[i];
+          this.vel[i] = 0;
+          continue;
+        }
+        const maxV = Math.max(1, this.axisMaxSpeed[i] * this.mult());
+        const acc = Math.max(1, this.axisAccel[i] * this.mult());
+        const dir = Math.sign(diff);
+        const vAllow = Math.sqrt(2 * acc * Math.abs(diff));
+        const vDesired = dir * Math.min(maxV, vAllow);
+        const maxDv = acc * dt;
+        const v = this.vel[i] + Math.max(-maxDv, Math.min(maxDv, vDesired - this.vel[i]));
+        const step = v * dt;
+        if ((dir > 0 && this.pos[i] + step >= this.target[i]) ||
+            (dir < 0 && this.pos[i] + step <= this.target[i]) ||
+            (Math.abs(diff) < 0.5 && Math.abs(v) < 5)) {
+          this.pos[i] = this.target[i];
+          this.vel[i] = 0;
+        } else {
+          this.pos[i] += step;
+          this.vel[i] = v;
+        }
       }
     }
 
-    /* v1.0.43: پنجه — عین Gripper.cpp: سرعت جداگانه‌ی بستن (closeSpeed)
-       + رمپ شتاب ذوزنقه‌ای (accel). با پیش‌فرض‌ها همان حرکت خطی قبلی است. */
-    if (this.gripOn && this.grip !== this.gripTarget) {
+    if (this.gripOn && Math.abs(this.grip - this.gripTarget) > 0.01) {
       const G = FW.GRIP;
       let vmax = G.speed;
-      if (G.closeSpeed > 0 && Math.abs(this.gripTarget - G.close) < Math.abs(this.grip - G.close)) vmax = G.closeSpeed;
+      if (G.closeSpeed > 0 && Math.abs(this.gripTarget - G.close) < Math.abs(this.grip - G.close)) {
+        vmax = G.closeSpeed;
+      }
       const gdiff = this.gripTarget - this.grip;
       const gdir = Math.sign(gdiff);
       if (G.accel > 0) {
@@ -152,96 +255,101 @@ class SimFirmware {
         this.gripVel = (this.grip === this.gripTarget) ? 0 : gdir * vmax;
       }
     } else {
+      if (this.gripOn) this.grip = this.gripTarget;
       this.gripVel = 0;
     }
 
-    /* هومینگ ترتیبی */
-    if (this.homingPhase) this._tickHoming(now);
-    else if (this.nudge) this._tickNudge(now);
+    if (this.homingPhase) this._tickHoming(now, dt);
+    else if (this.nudge) this._tickNudge(dt);
     else if (this.state === "HOMING" && !this.homingPhase && this.homingQueue.length === 0) {
-      /* شروع صف هومینگ */
       this._startHoming();
     }
 
-    /* گذار وضعیت حرکت */
     if ((this.state === "READY" || this.state === "INIT") && this.isMoving()) {
       this.setState("MOVING");
     }
     if (this.state === "MOVING" && !this.isMoving()) {
-      this.setState("READY");
+      this.setState(this.allHomed() ? "READY" : "INIT");
       this.emit(">> Move complete.");
+      this.emitPosCurrent();
     }
 
-    /* دمو */
     if (this.demoRunning) this._tickDemo(now);
-
-    /* پخش آموزش */
     if (this.playing) this._tickPlay(now);
 
-    /* تایمرها */
     for (const t of this.timers) {
       if (!t.fired && now >= t.fireAt) {
         t.fired = true;
         this.moveToAxis(t.axis, t.target);
         this.emit(`>> Timer fired: axis ${t.axis + 1}`);
-        this.emitPosTargetSingle(t.axis, t.target);
       }
     }
     this.timers = this.timers.filter((t) => !t.fired);
 
-    /* خواب خودکار */
     if (this.autoSleep && !this.sleeping && !this.isMoving() &&
         now - this.lastActivity > 600000) {
       this.sleeping = true;
       this.enabled = this.enabled.map(() => false);
+      this.gripOn = false;
       this.emit(">> Going to SLEEP");
     }
   }
 
   /* ---------- هومینگ ---------- */
   _startHoming() {
-    this.homingQueue = [...FW.HOMING_ORDER];
+    this.homingQueue = [...this.homingOrder];
     this.nudge = null;
     this._nudgeDone = false;
+    this._singleHoming = false;
     this._nextHomingAxis();
   }
+
   _nextHomingAxis() {
     const axis = this.homingQueue.shift();
     if (axis === undefined) {
       this.homingPhase = null;
-      this.setState("READY");
-      this.emit(">> System ready!");
-      this.emitPosCurrent();   /* v1.0.36: sliders land on zero after homing */
+      if (this._singleHoming) {
+        this._singleHoming = false;
+        this.setState(this.allHomed() ? "READY" : "INIT");
+        this.emit(">> Single axis homing complete - backoff verified!");
+      } else {
+        this.setState("READY");
+        this.emit(">> ALL JOINTS HOMED in priority order - backoff done for every axis");
+        this.emit(">> System ready!");
+      }
+      this.emitPosCurrent();
       return;
     }
     const a = FW.AXES[axis];
-    if (!this.enabled[axis]) this.enabled[axis] = true;  /* v1.0.37: startHoming enables (fw parity) */
+    if (!this.enabled[axis]) this.enabled[axis] = true;
     this.emit(`>> Homing axis ${axis + 1} (${a.id}) ...`);
-    this.homingPhase = { phase: "seek", axis, until: Date.now() + 700 };
+    this.homingPhase = { phase: "seek", axis, until: this._clockMs + 350 };
     this.setState("HOMING");
   }
-  _tickHoming(now) {
+
+  _tickHoming(now, dt) {
     const hp = this.homingPhase;
     const a = FW.AXES[hp.axis];
+    const stepDt = dt > 0 ? dt : 0.016;
     if (hp.phase === "seek") {
+      /* Visually glide toward negative endstop during seek without teleporting */
+      const seekExcursion = -Math.min(a.backoff, Math.round(12 * a.stepsPerDeg));
+      const seekV = Math.max(this.axisHomeSpeed[hp.axis], 900) * this.mult();
+      if (this.pos[hp.axis] > seekExcursion) {
+        this.pos[hp.axis] = Math.max(seekExcursion, this.pos[hp.axis] - seekV * stepDt);
+      }
       if (now >= hp.until) {
-        this.pos[hp.axis] = -a.backoff;   /* v1.0.36: switch = -backoff */
-        this.homed[hp.axis] = true;
         hp.phase = "back";
-        hp.until = now + 200;
       }
     } else if (hp.phase === "back") {
-      /* برگشت دقیقاً به اندازهِ backoff — مرجع صفر = جایگاه پارک */
       const diff = 0 - this.pos[hp.axis];
-      const v = a.maxSpeed * this.mult();
-      const step = v * 0.05 * Math.sign(diff);
-      if (Math.abs(step) >= Math.abs(diff)) {
+      const v = Math.max(this.axisMaxSpeed[hp.axis], 1800) * this.mult();
+      const step = v * stepDt * (diff === 0 ? 1 : Math.sign(diff));
+      if (Math.abs(diff) <= 0.5 || Math.abs(step) >= Math.abs(diff)) {
         this.pos[hp.axis] = 0;
         this.target[hp.axis] = 0;
+        this.vel[hp.axis] = 0;
         this.emit(`>> Axis ${hp.axis + 1} (${a.id}) homed, backed off ${a.backoff} steps (park position = 0 deg)`);
-        /* آفست نقطه‌ی صفر (Config.h: HOMING_ZERO_OFFSET_DEG) — برای J5 = ۹۰°.
-           اول به اندازه‌ی آفست جلو می‌رود و بعد همان‌جا صفر می‌شود؛ تا تمام
-           نشده جوینت بعدی هوم نمی‌شود (دقیقاً مثل فریم‌ور). */
         if (a.zeroOffsetDeg) {
           this.homingPhase = {
             phase: "offset", axis: hp.axis,
@@ -250,19 +358,20 @@ class SimFirmware {
           this.emit(`>> Joint ${hp.axis + 1} zero-offset: moving ${(+a.zeroOffsetDeg).toFixed(1)}° forward, that spot becomes the new 0 ...`);
           return;
         }
-        if (hp.axis === 1 && !this._nudgeDone) {
+        this.homed[hp.axis] = true;
+        if (!this._singleHoming && hp.axis === 1 && !this._nudgeDone) {
           this._nudgeDone = true;
           this.nudge = { stage: "out" };
           this.target[1] = 250;
           this.emit(">> J2 nudged forward for J3 homing");
-          this.homingPhase = null;   /* hand control to _tickNudge */
+          this.homingPhase = null;
           return;
         }
-        if (hp.axis === 2 && this.nudge && this.nudge.stage === "hold") {
+        if (!this._singleHoming && hp.axis === 2 && this.nudge && this.nudge.stage === "hold") {
           this.nudge = { stage: "back" };
           this.target[1] = 0;
           this.emit(">> J2 returned to its back-off position");
-          this.homingPhase = null;   /* hand control to _tickNudge */
+          this.homingPhase = null;
           return;
         }
         this._nextHomingAxis();
@@ -270,13 +379,14 @@ class SimFirmware {
         this.pos[hp.axis] += step;
       }
     } else if (hp.phase === "offset") {
-      /* حرکت به نقطه‌ی صفرِ جدید و صفر کردن دوباره‌ی شمارنده */
       const diff = hp.steps - this.pos[hp.axis];
-      const v = a.maxSpeed * this.mult();
-      const step = v * 0.05 * Math.sign(diff);
-      if (Math.abs(step) >= Math.abs(diff)) {
+      const v = Math.max(this.axisMaxSpeed[hp.axis] * 2, 2500) * this.mult();
+      const step = v * stepDt * (diff === 0 ? 1 : Math.sign(diff));
+      if (Math.abs(diff) <= 0.5 || Math.abs(step) >= Math.abs(diff)) {
         this.pos[hp.axis] = 0;
         this.target[hp.axis] = 0;
+        this.vel[hp.axis] = 0;
+        this.homed[hp.axis] = true;
         this.emit(`>> Joint ${hp.axis + 1} zero re-set ${(+a.zeroOffsetDeg).toFixed(1)}° ahead of the endstop (position = 0)`);
         this.emitPosCurrent();
         this._nextHomingAxis();
@@ -285,12 +395,13 @@ class SimFirmware {
       }
     }
   }
-  _tickNudge() {
-    /* J2 moves itself here: state stays HOMING so the normal move loop is idle */
-    const v = FW.AXES[1].maxSpeed * this.mult();
+
+  _tickNudge(dt) {
+    const stepDt = dt > 0 ? dt : 0.016;
+    const v = this.axisMaxSpeed[1] * this.mult();
     const diff = this.target[1] - this.pos[1];
     if (Math.abs(diff) > 0.5) {
-      const step = v * 0.05 * Math.sign(diff);
+      const step = v * stepDt * Math.sign(diff);
       this.pos[1] += Math.abs(step) >= Math.abs(diff) ? diff : step;
       return;
     }
@@ -313,9 +424,8 @@ class SimFirmware {
       if (pose[i] < FW.AXES[i].min || pose[i] > FW.AXES[i].max) { this._advanceDemo(now); return; }
     }
     this.emit(`>> Demo step ${this.demoStep + 1}/${FW.DEMO_MOVES.length}`);
-    const demoSteps = pose.map((d, i) => this.degToSteps(i, d));
-    this.moveAll(demoSteps);
-    this.emitPosFromSteps(demoSteps);
+    const stepsAll = pose.map((d, i) => this.degToSteps(i, d));
+    this.moveAll(stepsAll);
     this.lastDemoAt = now;
     this._advanceDemo(now);
   }
@@ -342,83 +452,167 @@ class SimFirmware {
       return;
     }
     const st = this.teachSteps[this.playIdx];
-    this.moveAll([...st.positions]);
+    if (!this.moveAll([...st.positions])) {
+      this.playing = false;
+      return;
+    }
     this.emit(`>> Step ${this.playIdx + 1}/${this.teachSteps.length}`);
-    this.emitPosFromSteps([...st.positions]);
     this.playIdx++;
     this.playNextAt = now + (st.delayAfter || 1000);
   }
 
-  /* ---------- پردازش دستور ---------- */
+  /* ---------- پردازش دستور (متنی ساده یا با CRC-8) ---------- */
   handle(raw) {
-    /* ACK wrapper — mirrors the NEW firmware semantics:
-       ackMode ON  = board SILENT (no ACK lines)
-       ackMode OFF = confirmations enabled (default), except for polled "status" */
-    const silent = !!this.ackMode;
+    const rawStr = String(raw || "").trim();
+    if (!rawStr) return;
+
+    const u = FW.unframeCmd(rawStr);
+    if (!u.ok) {
+      if (u.framed) this.emit("!! CRC_ERR");
+      return;
+    }
+    const cmd = u.cmd.trim();
+    if (!cmd) return;
+    const lower = cmd.toLowerCase();
+    if (!u.framed && /^(p|po|s|st|sta|stat|statu)$/.test(lower)) return;
+
     let known = true;
     const origEmit = this.emit;
-    this.emit = (m) => { if (String(m) === "Unknown command") known = false; origEmit.call(this, m); };
-    try { this._dispatch(raw); } finally { this.emit = origEmit; }
-    if (!silent && known && raw.trim().toLowerCase() !== "status" && raw.trim().toLowerCase() !== "pos") {
-      this.emit(">> ACK: " + raw.trim() + " - executed");
+    this.emit = (m) => {
+      if (String(m).startsWith("Unknown command")) known = false;
+      origEmit.call(this, m);
+    };
+    try {
+      this._dispatch(cmd);
+    } finally {
+      this.emit = origEmit;
+    }
+
+    if (this.ackMode && known &&
+        lower !== "pos" && lower !== "status" &&
+        lower !== "ack" && lower !== "ack on" && lower !== "ack off") {
+      this.emit(">> ACK: " + cmd + " - executed");
     }
   }
 
   _dispatch(raw) {
     const cmd = raw.trim();
     if (!cmd) return;
-    this.lastActivity = Date.now();
-    /* «pos» مثل فریم‌ور echo ندارد (فریم‌ور: quietPoll) — وگرنه pollِ
-       سه‌بار‌در‌ثانیه، کنسول را با «> pos» پر می‌کرد. */
-    if (cmd.toLowerCase() !== "pos") this.emit("> " + cmd);
-    if (this.logEnabled) {
+    this.lastActivity = this._clockMs;
+    const lower = cmd.toLowerCase();
+
+    if (lower !== "pos") this.emit("> " + cmd);
+    if (this.logEnabled && lower !== "pos") {
       this.logRing.push({ time: this.millis(), msg: cmd.slice(0, 63) });
       if (this.logRing.length > FW.MAX_LOGS) this.logRing.shift();
     }
 
-    const lower = cmd.toLowerCase();
-
     /* --- هومینگ --- */
     if (lower === "home") {
-      if (this.estopped) this.emit(">> E-STOP cleared by homing request");
-      this.estopped = false;
-      this.playing = false;
-      this.nudge = null;
-      this.emit("Starting smart homing...");
+      if (this.estopped || this.state === "ESTOP") {
+        this.estopped = false;
+        this.emit(">> E-STOP cleared by homing request");
+      }
       this.demoRunning = false;
-      this.emit(">> Checking endstops (non-blocking pre-backoff)...");
-      this.emit("  All endstops free");
+      this.playing = false;
+      this.traj = null;
+      this.emit("Starting homing of ALL joints (priority order J1 -> J5)...");
       this.homingQueue = [];
       this.homingPhase = null;
+      this.nudge = null;
+      this._singleHoming = false;
       this.setState("HOMING");
+      return;
+    }
+    if (lower === "homeorder" || lower === "home order") {
+      this.emit(">> Homing priority: " + this.homingOrder.map((j) => `J${j + 1}`).join(" -> "));
+      return;
+    }
+    if (lower.startsWith("homeorder ")) {
+      const nums = cmd.slice(10).trim().split(/\s+/).map((x) => parseInt(x, 10));
+      if (nums.length !== 5 || nums.some((n) => !(n >= 1 && n <= 5))) {
+        this.emit("!! homeorder needs 5 valid joint numbers (1..5)");
+        return;
+      }
+      if (new Set(nums).size !== 5) {
+        this.emit("!! homeorder: duplicate joint number");
+        return;
+      }
+      this.homingOrder = nums.map((n) => n - 1);
+      this.emit(">> Homing order is now: " + nums.map((n) => `J${n}`).join(" -> "));
       return;
     }
     if (lower.startsWith("home ")) {
       const n = parseInt(cmd.slice(5), 10);
       if (n >= 1 && n <= 5) {
-        this.emit("Starting smart homing...");
+        if (this.estopped || this.state === "ESTOP") {
+          this.estopped = false;
+          this.emit(">> E-STOP cleared by homing request");
+        }
+        this.demoRunning = false;
+        this.playing = false;
+        this.traj = null;
+        this._singleHoming = true;
+        this.emit(`>> Smart homing axis ${n} at ${this.axisHomeSpeed[n - 1]} steps/s`);
         this.homingQueue = [n - 1];
         this.homingPhase = null;
+        this.nudge = null;
         this.setState("HOMING");
-        /* FIX: بدون این، هومِ تک‌محور هرگز شروع نمی‌شد — tick() فقط وقتی صف
-           **خالی** باشد _startHoming() را صدا می‌زند (که خودش صف را با
-           HOMING_ORDER پر می‌کند)، پس صفِ از پیش پُرِ [n-1] همان‌جا می‌ماند
-           و «home 3» بی‌اثر بود. حالا همان لحظه فازِ هومینگ شروع می‌شود. */
         this._nextHomingAxis();
       } else this.emit("Invalid axis");
+      return;
+    }
+    if (lower === "abort") {
+      this.homingQueue = [];
+      this.homingPhase = null;
+      this.nudge = null;
+      this.demoRunning = false;
+      this.traj = null;
+      this.target = [...this.pos];
+      this.vel = [0, 0, 0, 0, 0];
+      if (this.state === "HOMING" || this.state === "MOVING") {
+        this.setState(this.allHomed() ? "READY" : "INIT");
+      }
+      this.emit(">> Homing/motion aborted");
+      this.emitPosCurrent();
       return;
     }
 
     /* --- وضعیت --- */
     if (lower === "status") { this._printStatus(); return; }
-    /* کانال همگام‌سازی موقعیت — دقیقاً مثل فریم‌ور: یک خط «>> POS ...»
-       بدون echo، تا GUI بتواند چند بار در ثانیه بپرسد و اسلایدرها را
-       با برد (یا با همین شبیه‌ساز) هم‌زمان نگه دارد. */
     if (lower === "pos") { this.emitPosCurrent(); return; }
+    if (lower === "speeds") { this._printSpeeds(); return; }
+    if (lower === "help") { this._printSpeeds(); return; }
+
+    /* --- تأییدیه‌ی ACK --- */
+    if (lower === "ack on") {
+      this.ackMode = true;
+      this.emit(">> Ack mode ON - every command will be confirmed");
+      return;
+    }
+    if (lower === "ack off") {
+      this.ackMode = false;
+      this.emit(">> Ack mode OFF - commands run without extra ACK");
+      return;
+    }
+    if (lower === "ack") {
+      this.emit(this.ackMode ? ">> Ack mode ON" : ">> Ack mode OFF");
+      return;
+    }
 
     /* --- موتورها --- */
-    if (lower === "enable") { this.enabled = this.enabled.map(() => true); this.gripOn = true; this.emit("All motors enabled"); return; }
-    if (lower === "disable") { this.enabled = this.enabled.map(() => false); this.gripOn = false; this.emit("All motors disabled"); return; }
+    if (lower === "enable") {
+      this.enabled = this.enabled.map(() => true);
+      this.gripOn = true;
+      this.emit("All motors enabled");
+      return;
+    }
+    if (lower === "disable") {
+      this.enabled = this.enabled.map(() => false);
+      this.gripOn = false;
+      this.emit("All motors disabled");
+      return;
+    }
     if (lower.startsWith("enable ")) {
       const n = parseInt(cmd.slice(7), 10);
       if (n >= 1 && n <= 5) { this.enabled[n - 1] = true; this.emit(`Axis ${n} enabled`); }
@@ -440,22 +634,32 @@ class SimFirmware {
     if (lower === "reset") {
       this.estopped = false;
       this.setState("READY");
-      this.emit("Emergency stop cleared (send 'home' to re-reference, then move)");
+      this.emit("Emergency stop cleared");
       this.emitPosCurrent();
       return;
     }
 
     /* --- دمو / توقف --- */
-    if (lower === "demo") { this._startDemo(); return; }
+    if (lower === "demo") {
+      if (this.motionReady()) this._startDemo();
+      return;
+    }
     if (lower === "stopdemo") { this.demoRunning = false; this.emit(">> Demo stopped"); return; }
     if (lower === "stop") {
-      /* v1.0.37: همگام با فریم‌ور — توقف نرم واقعی + POS (بدون لچ E-STOP) */
       this.demoRunning = false;
       this.playing = false;
+      this.traj = null;
+      this.homingQueue = [];
+      this.homingPhase = null;
+      this.nudge = null;
       this.target = [...this.pos];
+      this.vel = [0, 0, 0, 0, 0];
       this.gripTarget = this.grip;
-      this.enabled = this.enabled.map(() => false);
-      this.emit(">> Stopped (send 'home' to re-reference before moving)");
+      this.gripVel = 0;
+      if (this.state === "MOVING" || this.state === "HOMING") {
+        this.setState(this.allHomed() ? "READY" : "INIT");
+      }
+      this.emit(">> Stopped (motors still enabled)");
       this.emitPosCurrent();
       return;
     }
@@ -473,12 +677,8 @@ class SimFirmware {
         }
         deg.push(d);
       }
-      for (let i = 0; i < 5; i++) {
-        if (!this.homed[i]) { this.emit(`!! Axis ${i + 1} is NOT homed - run 'home' first`); return; }
-      }
       const stepsAll = deg.map((d, i) => this.degToSteps(i, d));
-      this.moveAll(stepsAll);
-      this.emitPosFromSteps(stepsAll);
+      if (!this.moveAll(stepsAll)) return;
       this.emit("Moving all: " + this.target.join(", ") + " steps");
       return;
     }
@@ -490,33 +690,35 @@ class SimFirmware {
       const n = parseInt(parts[0], 10), d = parseFloat(parts[1]);
       if (!(n >= 1 && n <= 5)) { this.emit("Invalid axis"); return; }
       if (isNaN(d) || d < FW.AXES[n - 1].min || d > FW.AXES[n - 1].max) {
-        this.emit(`!! Axis ${n} out of range (${FW.AXES[n - 1].min}° to ${FW.AXES[n - 1].max}°)`);
+        this.emit(`!! Axis ${n} out of range (${FW.AXES[n - 1].min.toFixed(1)}° to ${FW.AXES[n - 1].max.toFixed(1)}°)`);
         return;
       }
-      if (!this.homed[n - 1]) { this.emit(`!! Axis ${n} is NOT homed - run 'home' first (position reference unknown)`); return; }
-      if (!this.enabled[n - 1]) { this.emit(`!! Axis ${n} is DISABLED - send 'enable' or run 'home' first`); return; }
+      if (!this.motionReady()) return;
+      if (!this.enabled[n - 1]) { this.emit(`!! Axis ${n} is DISABLED - send 'enable' first`); return; }
       const steps = this.degToSteps(n - 1, d);
-      this.moveToAxis(n - 1, steps);
-      this.emit(`Moving axis ${n} to ${d}° (${steps} steps)`);
-      this.emitPosTargetSingle(n - 1, steps);
+      if (this.moveToAxis(n - 1, steps)) {
+        this.emit(`Moving axis ${n} to ${d.toFixed(1)}° (${steps} steps)`);
+      }
       return;
     }
+    if (lower === "deg") { this.emit("Format: deg <axis 1-5> <degrees>"); return; }
     if (lower.startsWith("move ")) {
       this.demoRunning = false;
       const parts = cmd.slice(5).trim().split(/\s+/);
       if (parts.length < 2) { this.emit("Format: move <axis> <steps>"); return; }
       const n = parseInt(parts[0], 10), s = parseInt(parts[1], 10);
       if (n >= 1 && n <= 5) {
-        if (!this.homed[n - 1]) { this.emit(`!! Axis ${n} is NOT homed - run 'home' first (position reference unknown)`); return; }
-        if (!this.enabled[n - 1]) { this.emit(`!! Axis ${n} is DISABLED - send 'enable' or run 'home' first`); return; }
-        this.moveToAxis(n - 1, s);
-        this.emit(`Moving axis ${n} to ${s} steps`);
-        this.emitPosTargetSingle(n - 1, s);
+        if (!this.motionReady()) return;
+        if (!this.enabled[n - 1]) { this.emit(`!! Axis ${n} is DISABLED - send 'enable' first`); return; }
+        if (this.moveToAxis(n - 1, s)) {
+          this.emit(`Moving axis ${n} to ${s} steps`);
+        }
       } else this.emit("Invalid axis");
       return;
     }
+    if (lower === "move") { this.emit("Format: move <axis 1-5> <steps>"); return; }
 
-    /* --- پنجه (سروو روی پین ۱۹) --- */
+    /* --- پنجه --- */
     if (lower === "grip") {
       this.emit(`Format: grip <degrees ${FW.GRIP.min.toFixed(1)}..${FW.GRIP.max.toFixed(1)}>  (open/close = presets)`);
       return;
@@ -529,22 +731,64 @@ class SimFirmware {
       }
       if (!this.gripReady()) return;
       this.gripTarget = d;
-      this.lastActivity = Date.now();
+      this.lastActivity = this._clockMs;
       this.emit(`Moving gripper to ${d.toFixed(1)}°`);
       return;
     }
     if (lower === "open") {
       if (!this.gripReady()) return;
       this.gripTarget = FW.GRIP.open;
-      this.lastActivity = Date.now();
+      this.lastActivity = this._clockMs;
       this.emit(`>> Gripper opening (${FW.GRIP.open.toFixed(1)}°)`);
       return;
     }
     if (lower === "close") {
       if (!this.gripReady()) return;
       this.gripTarget = FW.GRIP.close;
-      this.lastActivity = Date.now();
+      this.lastActivity = this._clockMs;
       this.emit(`>> Gripper closing (${FW.GRIP.close.toFixed(1)}°)`);
+      return;
+    }
+
+    /* --- سرعت و پروفایل --- */
+    if (lower.startsWith("speed ")) {
+      let pct = parseInt(cmd.slice(6), 10);
+      if (isNaN(pct)) pct = 100;
+      pct = Math.max(5, Math.min(400, pct));
+      this.speedScale = pct / 100;
+      this.emit(`>> Global speed scale: ${pct}% (applies to the next move)`);
+      this._printSpeeds();
+      return;
+    }
+    if (lower === "speed") {
+      this.emit(`>> Current speed scale: ${Math.round(this.speedScale * 100)}%`);
+      return;
+    }
+    if (lower.startsWith("profile ")) {
+      const p = cmd.slice(8).trim().toLowerCase();
+      const idx = FW.PROFILES.findIndex((x) => x.key === p);
+      if (idx !== -1) {
+        this.profile = idx;
+        this.speedScale = FW.PROFILES[idx].mult;
+        const m = this.speedScale;
+        this.emit(`>> Applied: speed x${m.toFixed(2)}, accel x${m.toFixed(2)}`);
+      } else this.emit("Use: profile slow/normal/fast");
+      return;
+    }
+    if (lower === "profile") {
+      this.emit(`>> Current profile: ${FW.PROFILES[this.profile].name}`);
+      return;
+    }
+    if (lower.startsWith("maxspeed ") || lower.startsWith("accel ") || lower.startsWith("homespeed ")) {
+      const parts = cmd.trim().split(/\s+/);
+      if (parts.length < 3) { this.emit("Format: <cmd> <axis 1-5> <value>"); return; }
+      const ax = parseInt(parts[1], 10) - 1;
+      const val = Math.max(1, Math.min(20000, parseInt(parts[2], 10) || 1));
+      if (ax < 0 || ax >= 5) { this.emit("Invalid axis"); return; }
+      if (parts[0].toLowerCase() === "maxspeed") this.axisMaxSpeed[ax] = val;
+      else if (parts[0].toLowerCase() === "accel") this.axisAccel[ax] = val;
+      else this.axisHomeSpeed[ax] = val;
+      this.emit(`>> Axis ${ax + 1} updated. (applies to the next move)`);
       return;
     }
 
@@ -552,7 +796,7 @@ class SimFirmware {
     if (lower.startsWith("savepos ")) {
       const slot = parseInt(cmd.slice(8), 10);
       if (slot >= 0 && slot < FW.MAX_POSITIONS) {
-        this.slots[slot] = { name: `Pos${slot}`, positions: [...this.pos] };
+        this.slots[slot] = { name: `Pos${slot}`, positions: this.pos.map(Math.round) };
         this.emit(`>> Position saved in slot ${slot} as 'Pos${slot}'`);
       } else this.emit(`!! Slot ${slot} is invalid (0-${FW.MAX_POSITIONS - 1})`);
       return;
@@ -561,12 +805,9 @@ class SimFirmware {
       const slot = parseInt(cmd.slice(8), 10);
       const s = this.slots[slot];
       if (!s) { this.emit(`!! Slot ${slot} is empty`); return; }
-      for (let i = 0; i < 5; i++) {
-        if (!this.homed[i]) { this.emit(`!! Axis ${i + 1} is NOT homed - run 'home' first`); return; }
-      }
-      this.moveAll([...s.positions]);
+      if (!this.moveAll([...s.positions])) return;
       this.emit(`>> Loaded position from slot ${slot} ('${s.name}')`);
-      this.emitPosFromSteps([...s.positions]);
+      this.emit(">> Moving to saved position");
       return;
     }
     if (lower === "listpos") {
@@ -591,14 +832,19 @@ class SimFirmware {
     if (lower.startsWith("timer ")) {
       const parts = cmd.slice(6).trim().split(/\s+/);
       if (parts.length >= 2) {
-        const ms = parseInt(parts[0], 10), axis = parseInt(parts[1], 10) - 1;
-        if (axis >= 0 && axis < 5) {
-          const target = parts.length >= 3 ? parseInt(parts[2], 10) : this.pos[axis];
-          if (!this.homed[axis]) { this.emit(`!! Axis ${axis + 1} is NOT homed - run 'home' first`); return; }
-          this.timers.push({ fireAt: Date.now() + ms, axis, target, fired: false });
-          this.emit(`>> Timer set: axis ${axis + 1} in ${ms} ms -> target ${target}`);
-        } else this.emit("Invalid axis");
-      } else this.emit("Format: timer <ms> <axis>");
+        const ms = Math.max(0, parseInt(parts[0], 10) || 0);
+        const axis = parseInt(parts[1], 10) - 1;
+        const degrees = parts.length >= 3 ? parseFloat(parts[2]) : 0;
+        if (axis < 0 || axis >= 5) {
+          this.emit("Invalid axis");
+        } else if (isNaN(degrees) || degrees < FW.AXES[axis].min || degrees > FW.AXES[axis].max) {
+          this.emit("!! Timer target out of range");
+        } else {
+          const target = this.degToSteps(axis, degrees);
+          this.timers.push({ fireAt: this._clockMs + ms, axis, target, fired: false });
+          this.emit(`>> Timer set: axis ${axis + 1} -> ${degrees.toFixed(1)}° in ${ms} ms`);
+        }
+      } else this.emit("Format: timer <ms> <axis 1-5> <degrees>");
       return;
     }
     if (lower === "timers") { this.emit(`>> Active timers: ${this.timers.length}`); return; }
@@ -620,7 +866,7 @@ class SimFirmware {
         this.emit("!! Max teach steps reached");
         return;
       }
-      this.teachSteps.push({ positions: [...this.pos], delayAfter: 1000 });
+      this.teachSteps.push({ positions: this.pos.map(Math.round), delayAfter: 1000 });
       this.emit(`>> Step ${this.teachSteps.length} recorded`);
       return;
     }
@@ -630,7 +876,7 @@ class SimFirmware {
     }
     if (lower === "play") {
       if (!this.teachSteps.length) { this.emit("!! No recorded steps"); return; }
-      if (!this.allHomed()) { this.emit("!! Axis is NOT homed - run 'home' first"); return; }
+      if (!this.motionReady()) return;
       this.playing = true;
       this.playIdx = 0;
       this.playNextAt = 0;
@@ -654,29 +900,47 @@ class SimFirmware {
     }
     if (lower === "log clear") { this.logRing = []; this.emit(">> Log cleared"); return; }
 
-    /* --- پروفایل سرعت --- */
-    if (lower.startsWith("profile ")) {
-      const p = cmd.slice(8).trim().toLowerCase();
-      const idx = FW.PROFILES.findIndex((x) => x.key === p);
-      if (idx !== -1) {
-        this.profile = idx;
-        const m = FW.PROFILES[idx].mult;
-        this.emit(`>> Applied: speed x${m.toFixed(2)}, accel x${m.toFixed(2)}`);
+    /* --- مسیر هماهنگ --- */
+    if (lower.startsWith("traj line ")) {
+      const parts = cmd.slice(10).trim().split(/\s+/);
+      if (parts.length < 6) {
+        this.emit("Format: traj line <d1> <d2> <d3> <d4> <d5> <ms>");
+        return;
       }
-      else this.emit("Use: profile slow/normal/fast");
+      const deg = [];
+      for (let i = 0; i < 5; i++) {
+        const d = parseFloat(parts[i]);
+        if (isNaN(d) || d < FW.AXES[i].min || d > FW.AXES[i].max) {
+          this.emit(`!! Axis ${i + 1} out of range`);
+          return;
+        }
+        deg.push(d);
+      }
+      const durationMs = Math.max(50, parseInt(parts[5], 10) || 1000);
+      if (!this.motionReady()) return;
+      this.demoRunning = false;
+      const endSteps = deg.map((d, i) => this.degToSteps(i, d));
+      this.traj = {
+        startSteps: [...this.pos],
+        endSteps,
+        startAt: this._clockMs,
+        durationMs,
+      };
+      this.target = [...endSteps];
+      this.emit(`>> Trajectory line in ${durationMs} ms`);
       return;
     }
-    if (lower === "profile") {
-      this.emit(`>> Current profile: ${FW.PROFILES[this.profile].name}`);
+    if (lower === "traj stop") {
+      this.traj = null;
+      this.target = [...this.pos];
+      this.vel = [0, 0, 0, 0, 0];
+      this.emit(">> Trajectory stopped");
       return;
     }
-
-    /* --- مسیر --- */
-    if (lower.startsWith("traj line")) {
-      this.emit(">> Trajectory line set (not fully implemented)");
+    if (lower === "traj") {
+      this.emit("Format: traj line <d1> <d2> <d3> <d4> <d5> <ms> | traj stop");
       return;
     }
-    if (lower === "traj stop") { this.emit(">> Trajectory stopped"); return; }
 
     /* --- کینماتیک --- */
     if (lower.startsWith("ik ")) {
@@ -685,6 +949,12 @@ class SimFirmware {
         const x = parseFloat(parts[0]), y = parseFloat(parts[1]), z = parseFloat(parts[2]);
         const angles = Kin.ik(x, y, z);
         if (angles) {
+          let clamped = false;
+          for (let i = 0; i < 5; i++) {
+            const c = Math.max(FW.AXES[i].min, Math.min(FW.AXES[i].max, angles[i]));
+            if (c !== angles[i]) { angles[i] = c; clamped = true; }
+          }
+          if (clamped) this.emit(">> Angles clamped to joint limits");
           this.emit(">> IK solution: " + angles.map((a) => a.toFixed(1) + "°").join(", "));
           this.moveAll(angles.map((a, i) => this.degToSteps(i, a)));
         } else this.emit("!! Position out of reach");
@@ -718,21 +988,31 @@ class SimFirmware {
     if (lower === "autosleep on") { this.autoSleep = true; this.emit(">> Auto-sleep ENABLED"); return; }
     if (lower === "autosleep off") { this.autoSleep = false; this.emit(">> Auto-sleep DISABLED"); return; }
 
-    if (lower === "ack on") { this.ackMode = true; this.emit(">> Ack mode ON — every command will be confirmed"); return; }
-    if (lower === "ack off") { this.ackMode = false; this.emit(">> Ack mode OFF — commands run silently"); return; }
-    if (lower === "ack") { this.emit(this.ackMode ? ">> Ack mode is ON" : ">> Ack mode is OFF"); return; }
-    this.emit("Unknown command");
+    if (lower === "savepos" || lower === "loadpos" || lower === "clearpos" ||
+        lower === "ik" || lower === "fk" || lower === "timer" || lower === "log" ||
+        lower === "maxspeed" || lower === "accel" || lower === "homespeed") {
+      this.emit(`Format: ${lower} ...`);
+      return;
+    }
+
+    this.emit("Unknown command - send 'help'");
   }
 
   emergencyStop() {
     this.demoRunning = false;
     this.playing = false;
-    this.target = [...this.pos];
-    this.gripTarget = this.grip;
-    this.estopped = true;
+    this.traj = null;
+    this.homingQueue = [];
+    this.homingPhase = null;
     this.nudge = null;
+    this.target = [...this.pos];
+    this.vel = [0, 0, 0, 0, 0];
+    this.gripTarget = this.grip;
+    this.gripVel = 0;
+    this.estopped = true;
     this.setState("ESTOP");
     this.emit("EMERGENCY STOP!");
+    this.emitPosCurrent();
   }
 
   _startDemo() {
@@ -745,28 +1025,37 @@ class SimFirmware {
     this.emit(">> Starting demo");
   }
 
+  _printSpeeds() {
+    this.emit("=== Speed settings (effective) ===");
+    this.emit(`Step engine tick: 20000 Hz  |  scale: ${Math.round(this.speedScale * 100)}%  |  profile: ${FW.PROFILES[this.profile].name}`);
+    this.emit("==================================");
+  }
+
   _printStatus() {
     const L = [];
     L.push("=== System Status ===");
     L.push("State: " + this._stateEn());
     if (this.demoRunning) L.push(`Demo: RUNNING (${this.demoStep + 1}/${FW.DEMO_MOVES.length})`);
-    L.push("Profile: " + FW.PROFILES[this.profile].name);
     L.push("FW: v" + FW.EXPECTED_FW);
-    L.push(`Gripper: ${this.grip.toFixed(1)}° (target ${this.gripTarget.toFixed(1)}°), Attached=${this.gripOn ? "Y" : "N"}`);   /* v1.0.38: اپ از این خط، قدیمی‌بودن برد را می‌فهمد */
+    L.push("Caps: CRC8,ACK,POS,GRIP");
+    L.push("Ack: " + (this.ackMode ? "ON" : "OFF"));
+    L.push(`Profile: ${FW.PROFILES[this.profile].name}`);
+    L.push(`Gripper: ${this.grip.toFixed(1)}° (target ${this.gripTarget.toFixed(1)}°), Attached=${this.gripOn ? "Y" : "N"}`);
+    if (this.estopped) L.push("!! EMERGENCY STOP ACTIVE - send 'reset'");
     if (this.sleeping) L.push("Status: SLEEPING");
     for (let i = 0; i < 5; i++) {
       const deg = this.pos[i] / FW.AXES[i].stepsPerDeg;
-      const es = (this.homingPhase && this.homingPhase.axis === i && this.homingPhase.phase === "back" && this.homingPhase.until > Date.now()) ? "Trig" : "Open";
+      const es = (this.homingPhase && this.homingPhase.axis === i &&
+                  this.homingPhase.phase === "back" && this.homingPhase.until > this._clockMs) ? "Trig" : "Open";
+      const moving = Math.abs(this.pos[i] - this.target[i]) > 0.05 || !!this.traj;
       L.push(
         `Axis ${i + 1}: ${Math.round(this.pos[i])} (${deg.toFixed(1)}°), ` +
         `Homed=${this.homed[i] ? "Y" : "N"}, En=${this.enabled[i] ? "Y" : "N"}, ` +
-        `Mov=${this.pos[i] !== this.target[i] ? "Y" : "N"}, ES=${es}`
+        `Mov=${moving ? "Y" : "N"}, V=${Math.round(Math.abs(this.vel[i]))}/${Math.round(this.axisMaxSpeed[i] * this.mult())}, ES=${es}`
       );
     }
     L.push("======================");
     this.emitMany(L);
-    /* فریم‌ور هم انتهای status یک خط POS می‌فرستد؛ پس poll موجودِ status
-       خودش اسلایدرها را همگام می‌کند. */
     this.emitPosCurrent();
   }
 

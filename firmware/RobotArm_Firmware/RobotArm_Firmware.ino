@@ -60,6 +60,18 @@ enum SystemState {
 SystemState systemState = STATE_INIT;
 unsigned long lastHeartbeat = 0;
 unsigned long heartbeatInterval = 1000;
+bool ackMode = false;
+
+// بافر حلقه‌ای غیرمسدودکننده‌ی دریافت سریال + فیلتر نویز و CRC-8
+static uint8_t  serialRxFifo[SERIAL_RX_FIFO_SIZE];
+static uint16_t serialRxHead = 0;
+static uint16_t serialRxTail = 0;
+static char     serialLineBuf[SERIAL_LINE_MAX];
+static uint8_t  serialLineLen = 0;
+static bool     serialLineNoise = false;
+static bool     serialLineOverflow = false;
+static bool     serialLineFramed = false;
+static unsigned long lastSerialByteMs = 0;
 
 // ضرایب تبدیل درجه به استپ — در setup() از خود Config.h/محورها محاسبه می‌شن
 // (قبلاً این جدول دستی نوشته شده بود و با Config.h هم‌خوانی نداشت)
@@ -107,6 +119,17 @@ void timerFireCallback(uint8_t axis, int32_t target) {
     }
 }
 
+// Callback برای EnergyManager — خاموش/روشن واقعی استپرها و سروو در خواب
+void onSystemSleep() {
+    if (motorController) motorController->disableAllMotors();
+    gripper.detach();
+}
+
+void onSystemWake() {
+    if (motorController) motorController->enableAllMotors();
+    gripper.attach();
+}
+
 bool allAxesHomed() {
     for (int i = 0; i < NUM_AXES; i++) {
         if (!motorController->getAxis(i)->isHomed()) return false;
@@ -120,6 +143,7 @@ void setup() {
     Serial.println(F("======================================"));
     Serial.println(F("5 DOF Robot Arm - TEST MODE (No ROS)"));
     Serial.println(F("AXIS-5 Firmware v" FIRMWARE_VERSION));
+    Serial.println(F("Caps: CRC8,ACK,POS,GRIP"));
     Serial.println(F("======================================"));
 
     pinMode(STATUS_LED_PIN, OUTPUT);
@@ -140,6 +164,9 @@ void setup() {
     // اتصال تایمرها به موتور (قبلاً دستور timer فقط پیام چاپ می‌کرد)
     timerManager.setCallback(timerFireCallback);
 
+    // اتصال مدیریت انرژی به استپرها و پنجه
+    energyManager.setCallbacks(onSystemSleep, onSystemWake);
+
     positionStore.begin();
 
     // پنجه: اتصال سروو و رفتن به زاویه‌ی پیش‌فرض Config.h
@@ -151,6 +178,7 @@ void setup() {
     Serial.println(F("  enable/disable       - Motor control"));
     Serial.println(F("  move/deg/moveall     - Movement"));
     Serial.println(F("  grip <deg>/open/close - Gripper servo (pin 19)"));
+    Serial.println(F("  ack [on|off]         - Command ACK confirmations"));
     Serial.println(F("  demo                 - Demo loop"));
     Serial.println(F("Speed Commands:"));
     Serial.println(F("  speed <percent>      - Global speed scale (e.g. speed 150)"));
@@ -177,6 +205,7 @@ void setup() {
 }
 
 void loop() {
+    pumpSerialRx();
     updateSystemState();
     updateHeartbeat();
     handleSerialCommands();
@@ -210,10 +239,23 @@ void updateTrajectory() {
 }
 
 void updateSystemState() {
+    // همگام‌سازی فوری دکمه‌ی سخت‌افزاری E-STOP (که داخل ISR تایمر ست می‌شود)
+    if (motorController->emergencyStopActive() && systemState != STATE_ESTOP) {
+        gripper.emergencyStop();
+        trajectory.stop();
+        if (teachMode.isPlaying()) teachMode.stopPlayback();
+        demoRunning = false;
+        systemState = STATE_ESTOP;
+        Serial.println(F("EMERGENCY STOP!"));
+        printPos();
+        return;
+    }
+
     switch (systemState) {
         case STATE_INIT:
             if (motorController->isHoming()) systemState = STATE_HOMING;
             else if (allAxesHomed()) systemState = STATE_READY;
+            else if (motorController->isAnyMoving()) systemState = STATE_MOVING;
             break;
 
         case STATE_HOMING:
@@ -221,9 +263,11 @@ void updateSystemState() {
             if (motorController->allHomed()) {
                 systemState = STATE_READY;
                 Serial.println(F(">> System ready!"));
+                printPos();
             } else if (!motorController->isHoming()) {
                 // هومینگ تک‌محوری تمام شد یا خطا داد
                 systemState = allAxesHomed() ? STATE_READY : STATE_INIT;
+                printPos();
             }
             break;
 
@@ -233,8 +277,9 @@ void updateSystemState() {
 
         case STATE_MOVING:
             if (!motorController->isAnyMoving()) {
-                systemState = STATE_READY;
+                systemState = allAxesHomed() ? STATE_READY : STATE_INIT;
                 Serial.println(F(">> Move complete."));
+                printPos();
             }
             break;
 
@@ -252,195 +297,408 @@ void updateHeartbeat() {
     }
 }
 
+// ---------------------------------------------------------------------
+// لایه‌ی سریال مقاوم در برابر نویز و تقطیع (بدون readStringUntil مسدودکننده)
+//  - تخلیه‌ی پیوسته‌ی بافر ۶۴ بایتی سخت‌افزار به حلقه‌ی ۲۵۶ بایتی RAM
+//  - حذف بایت‌های نویز EMI و فریم‌های منقضی/نیمه‌کاره (جلوگیری از «po»)
+//  - پشتیبانی از فریم‌های محافظت‌شده با CRC-8:  $cmd*XX  یا  cmd *XX
+//    (سازگار ۱۰۰٪ با دستورات متنی ساده در Serial Monitor و فریم‌ور قدیمی)
+// ---------------------------------------------------------------------
+void pumpSerialRx() {
+    while (Serial.available() > 0) {
+        uint16_t next = (uint16_t)((serialRxHead + 1U) % SERIAL_RX_FIFO_SIZE);
+        if (next == serialRxTail) {
+            break; // بگذار handleSerialCommands حلقه را خالی کند تا بایتی نسوزد
+        }
+        int ch = Serial.read();
+        if (ch < 0) break;
+        serialRxFifo[serialRxHead] = (uint8_t)ch;
+        serialRxHead = next;
+    }
+}
+
+uint8_t serialCrc8(const char* data, size_t len) {
+    uint8_t crc = 0x00;
+    for (size_t i = 0; i < len; i++) {
+        crc ^= (uint8_t)data[i];
+        for (uint8_t b = 0; b < 8; b++) {
+            crc = (crc & 0x80) ? (uint8_t)((crc << 1) ^ 0x07) : (uint8_t)(crc << 1);
+        }
+    }
+    return crc;
+}
+
+int hexNibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+bool motionGuardReady() {
+    if (motorController->emergencyStopActive() || systemState == STATE_ESTOP) {
+        Serial.println(F("!! E-STOP active - send 'reset' or 'home' first."));
+        return false;
+    }
+    if (systemState == STATE_HOMING || motorController->isHoming()) {
+        Serial.println(F("!! Busy homing - wait or send 'stop' first."));
+        return false;
+    }
+    if (energyManager.isSleeping()) {
+        Serial.println(F("!! Sleeping - send 'wake' before moving"));
+        return false;
+    }
+    return true;
+}
+
+bool gripGuardReady() {
+    if (!motionGuardReady()) return false;
+    if (!gripper.isAttached()) {
+        Serial.println(F("!! Gripper is DISABLED - send 'enable' first"));
+        return false;
+    }
+    return true;
+}
+
+bool isClippedPollFragment(const String& cmd) {
+    return (cmd == F("p") || cmd == F("po") || cmd == F("os") ||
+            cmd == F("s") || cmd == F("st") || cmd == F("sta") ||
+            cmd == F("stat") || cmd == F("statu") ||
+            cmd == F("tatus") || cmd == F("atus") || cmd == F("tus") || cmd == F("us"));
+}
+
+void resetSerialLineState() {
+    serialLineLen = 0;
+    serialLineNoise = false;
+    serialLineOverflow = false;
+    serialLineFramed = false;
+}
+
 void handleSerialCommands() {
-    if (Serial.available() > 0) {
-        String command = Serial.readStringUntil('\n');
-        command.trim();
-        if (command.length() == 0) return;
+    pumpSerialRx();
 
-        // «pos» کانال همگام‌سازی GUI است و چند بار در ثانیه پرسیده می‌شود؛
-        // اگر echo و لاگ داشت، کنسول و حلقه‌ی لاگ را پر می‌کرد.
-        bool quietPoll = (command == F("pos"));
-        if (!quietPoll) {
-            Serial.print(F("> "));
-            Serial.println(command);
-            logger.log(command.c_str());
+    while (serialRxTail != serialRxHead) {
+        char c = (char)serialRxFifo[serialRxTail];
+        serialRxTail = (uint16_t)((serialRxTail + 1U) % SERIAL_RX_FIFO_SIZE);
+
+        // اگر تکه‌ی ناقصی از قبل بیش از SERIAL_STALE_MS بدون '\n' مانده، پاکش کن
+        // تا هرگز به دستور بعدی نچسبد (مثلاً «po» قدیمی + «pos» جدید = «popos»).
+        unsigned long nowMs = millis();
+        if (serialLineLen > 0 && (nowMs - lastSerialByteMs) > SERIAL_STALE_MS &&
+            c != '\r' && c != '\n') {
+            resetSerialLineState();
+        }
+        lastSerialByteMs = nowMs;
+
+        // آغازگر فریم «$»: هر زباله یا تکه‌ی نصفه‌ی قبلی را بلافاصله دور می‌ریزد
+        if (c == '$') {
+            resetSerialLineState();
+            serialLineFramed = true;
+            continue;
         }
 
-        // ==================== Basic Commands ====================
-        if (command == F("home")) {
-            Serial.println(F("Starting homing of ALL joints (priority order J1 -> J5)..."));
-            motorController->smartHoming();
-            systemState = STATE_HOMING;
-        }
-        // ---- ترتیب اولویت هومینگ ----
-        else if (command == F("homeorder") || command == F("home order")) {
-            Serial.print(F(">> Homing priority: "));
-            motorController->printHomingOrder();
-            Serial.println(F(">> Each joint: search -> mandatory backoff -> verify endstop released"));
-            Serial.println(F(">> Strictly sequential - next joint starts only after backoff of this one"));
-            Serial.println(F(">> Change with: homeorder 1 2 3 4 5"));
-        }
-        else if (command.startsWith(F("homeorder "))) {
-            handleHomingOrderCommand(command);
-        }
-        else if (command.startsWith(F("home "))) {
-            int axis = command.substring(5).toInt() - 1;
-            if (axis >= 0 && axis < NUM_AXES) {
-                motorController->smartHomingAxis(axis);
-                systemState = STATE_HOMING;
-            } else {
-                Serial.println(F("Invalid axis"));
+        if (c == '\r' || c == '\n') {
+            if (serialLineLen == 0 && !serialLineNoise && !serialLineOverflow && !serialLineFramed) {
+                continue;
             }
+            serialLineBuf[serialLineLen] = '\0';
+            bool hadNoise    = serialLineNoise;
+            bool hadOverflow = serialLineOverflow;
+            bool wasFramed   = serialLineFramed;
+            resetSerialLineState();
+
+            if (hadOverflow) {
+                Serial.println(F("!! CRC_ERR: line overflow"));
+                continue;
+            }
+
+            // بررسی پسوند CRC-8 اختیاری (*XX)
+            char* s = serialLineBuf;
+            while (*s == ' ') s++;
+            size_t slen = strlen(s);
+            while (slen > 0 && s[slen - 1] == ' ') s[--slen] = '\0';
+
+            char* star = strrchr(s, '*');
+            bool hasCrcSuffix = false;
+            int hi = -1, lo = -1;
+            if (star != nullptr && (size_t)(star - s) + 3 == slen) {
+                hi = hexNibble(star[1]);
+                lo = hexNibble(star[2]);
+                if (hi >= 0 && lo >= 0) hasCrcSuffix = true;
+            }
+
+            if (wasFramed || hasCrcSuffix) {
+                if (hadNoise || !hasCrcSuffix) {
+                    Serial.println(F("!! CRC_ERR"));
+                    continue;
+                }
+                size_t payLen = (size_t)(star - s);
+                while (payLen > 0 && s[payLen - 1] == ' ') payLen--;
+                s[payLen] = '\0';
+                uint8_t want = (uint8_t)((hi << 4) | lo);
+                uint8_t got  = serialCrc8(s, payLen);
+                if (got != want || payLen == 0) {
+                    Serial.println(F("!! CRC_ERR"));
+                    continue;
+                }
+                executeSerialCommand(String(s));
+            } else {
+                // خط ساده بدون فریم: اگر نویز EMI خورده یا تکه‌ی نصفه‌ی poll است، بی‌صدا رد شو
+                if (hadNoise || slen == 0) continue;
+                String plain(s);
+                plain.trim();
+                if (plain.length() == 0 || isClippedPollFragment(plain)) continue;
+                executeSerialCommand(plain);
+            }
+            continue;
         }
-        else if (command == F("abort")) {
-            motorController->abortHoming();
-            demoRunning = false;
-            Serial.println(F(">> Homing/motion aborted"));
+
+        if (c == '\t') c = ' ';
+        if ((uint8_t)c < 0x20 || (uint8_t)c > 0x7E) {
+            serialLineNoise = true;
+            continue;
         }
-        else if (command == F("status")) {
-            printStatus();
+        if (serialLineLen < (SERIAL_LINE_MAX - 1)) {
+            serialLineBuf[serialLineLen++] = c;
+        } else {
+            serialLineOverflow = true;
         }
-        else if (command == F("pos")) {
-            // یک خط ماشین‌خوان برای همگام‌سازی اسلایدرهای GUI با برد
-            printPos();
-        }
-        else if (command == F("speeds")) {
-            printSpeeds();
-        }
-        else if (command == F("enable")) {
-            motorController->enableAllMotors();
-            gripper.attach();
-            Serial.println(F("All motors enabled"));
-        }
-        else if (command.startsWith(F("enable "))) {
-            int axis = command.substring(7).toInt() - 1;
-            if (axis >= 0 && axis < NUM_AXES) motorController->enableAxis(axis);
-            else Serial.println(F("Invalid axis"));
-        }
-        else if (command == F("disable")) {
-            motorController->disableAllMotors();
-            gripper.detach();
-            Serial.println(F("All motors disabled"));
-        }
-        else if (command.startsWith(F("disable "))) {
-            int axis = command.substring(8).toInt() - 1;
-            if (axis >= 0 && axis < NUM_AXES) motorController->disableAxis(axis);
-            else Serial.println(F("Invalid axis"));
-        }
-        else if (command == F("estop")) {
-            motorController->emergencyStop();
-            gripper.emergencyStop();
-            systemState = STATE_ESTOP;
-            demoRunning = false;
-            Serial.println(F("EMERGENCY STOP!"));
-        }
-        else if (command == F("reset")) {
+    }
+}
+
+void executeSerialCommand(String command) {
+    command.trim();
+    if (command.length() == 0) return;
+
+    // «pos» کانال همگام‌سازی GUI است و چند بار در ثانیه پرسیده می‌شود؛
+    // اگر echo و لاگ داشت، کنسول و حلقه‌ی لاگ را پر می‌کرد.
+    bool quietPoll = (command == F("pos"));
+    if (!quietPoll) {
+        Serial.print(F("> "));
+        Serial.println(command);
+        logger.log(command.c_str());
+    }
+
+    bool cmdKnown = true;
+
+    // ==================== Basic Commands ====================
+    if (command == F("home")) {
+        if (motorController->emergencyStopActive() || systemState == STATE_ESTOP) {
             motorController->clearEmergencyStop();
             gripper.clearEmergencyStop();
-            systemState = STATE_READY;
-            Serial.println(F("Emergency stop cleared"));
+            Serial.println(F(">> E-STOP cleared by homing request"));
         }
-        else if (command == F("demo")) {
-            startDemo();
-        }
-        else if (command == F("stopdemo")) {
-            demoRunning = false;
-            Serial.println(F(">> Demo stopped"));
-        }
-        else if (command == F("stop")) {
+        demoRunning = false;
+        trajectory.stop();
+        if (teachMode.isPlaying()) teachMode.stopPlayback();
+        Serial.println(F("Starting homing of ALL joints (priority order J1 -> J5)..."));
+        motorController->smartHoming();
+        systemState = STATE_HOMING;
+    }
+    // ---- ترتیب اولویت هومینگ ----
+    else if (command == F("homeorder") || command == F("home order")) {
+        Serial.print(F(">> Homing priority: "));
+        motorController->printHomingOrder();
+        Serial.println(F(">> Each joint: search -> mandatory backoff -> verify endstop released"));
+        Serial.println(F(">> Strictly sequential - next joint starts only after backoff of this one"));
+        Serial.println(F(">> Change with: homeorder 1 2 3 4 5"));
+    }
+    else if (command.startsWith(F("homeorder "))) {
+        handleHomingOrderCommand(command);
+    }
+    else if (command.startsWith(F("home "))) {
+        int axis = command.substring(5).toInt() - 1;
+        if (axis >= 0 && axis < NUM_AXES) {
+            if (motorController->emergencyStopActive() || systemState == STATE_ESTOP) {
+                motorController->clearEmergencyStop();
+                gripper.clearEmergencyStop();
+                Serial.println(F(">> E-STOP cleared by homing request"));
+            }
             demoRunning = false;
             trajectory.stop();
-            for (int i = 0; i < NUM_AXES; i++) motorController->getAxis(i)->stop();
-            gripper.stop();
-            Serial.println(F(">> Stopped (motors still enabled)"));
+            if (teachMode.isPlaying()) teachMode.stopPlayback();
+            motorController->smartHomingAxis(axis);
+            systemState = STATE_HOMING;
+        } else {
+            Serial.println(F("Invalid axis"));
         }
-        else if (command.startsWith(F("moveall "))) {
-            demoRunning = false;
-            handleMoveAllCommand(command);
+    }
+    else if (command == F("abort")) {
+        motorController->abortHoming();
+        demoRunning = false;
+        Serial.println(F(">> Homing/motion aborted"));
+        printPos();
+    }
+    else if (command == F("status")) {
+        printStatus();
+    }
+    else if (command == F("pos")) {
+        // یک خط ماشین‌خوان برای همگام‌سازی اسلایدرهای GUI با برد
+        printPos();
+    }
+    else if (command == F("speeds")) {
+        printSpeeds();
+    }
+    // ==================== ACK Confirmations ====================
+    else if (command == F("ack on")) {
+        ackMode = true;
+        Serial.println(F(">> Ack mode ON - every command will be confirmed"));
+    }
+    else if (command == F("ack off")) {
+        ackMode = false;
+        Serial.println(F(">> Ack mode OFF - commands run without extra ACK"));
+    }
+    else if (command == F("ack")) {
+        Serial.println(ackMode ? F(">> Ack mode ON") : F(">> Ack mode OFF"));
+    }
+    else if (command == F("enable")) {
+        motorController->enableAllMotors();
+        gripper.attach();
+        Serial.println(F("All motors enabled"));
+    }
+    else if (command.startsWith(F("enable "))) {
+        int axis = command.substring(7).toInt() - 1;
+        if (axis >= 0 && axis < NUM_AXES) motorController->enableAxis(axis);
+        else Serial.println(F("Invalid axis"));
+    }
+    else if (command == F("disable")) {
+        motorController->disableAllMotors();
+        gripper.detach();
+        Serial.println(F("All motors disabled"));
+    }
+    else if (command.startsWith(F("disable "))) {
+        int axis = command.substring(8).toInt() - 1;
+        if (axis >= 0 && axis < NUM_AXES) motorController->disableAxis(axis);
+        else Serial.println(F("Invalid axis"));
+    }
+    else if (command == F("estop")) {
+        motorController->emergencyStop();
+        gripper.emergencyStop();
+        trajectory.stop();
+        if (teachMode.isPlaying()) teachMode.stopPlayback();
+        systemState = STATE_ESTOP;
+        demoRunning = false;
+        Serial.println(F("EMERGENCY STOP!"));
+        printPos();
+    }
+    else if (command == F("reset")) {
+        motorController->clearEmergencyStop();
+        gripper.clearEmergencyStop();
+        systemState = STATE_READY;
+        Serial.println(F("Emergency stop cleared"));
+        printPos();
+    }
+    else if (command == F("demo")) {
+        if (motionGuardReady()) startDemo();
+    }
+    else if (command == F("stopdemo")) {
+        demoRunning = false;
+        Serial.println(F(">> Demo stopped"));
+    }
+    else if (command == F("stop")) {
+        demoRunning = false;
+        trajectory.stop();
+        if (teachMode.isPlaying()) teachMode.stopPlayback();
+        if (motorController->isHoming()) motorController->abortHoming();
+        for (int i = 0; i < NUM_AXES; i++) motorController->getAxis(i)->stop();
+        gripper.stop();
+        if (systemState == STATE_MOVING || systemState == STATE_HOMING) {
+            systemState = allAxesHomed() ? STATE_READY : STATE_INIT;
         }
-        else if (command == F("moveall")) {
-            Serial.println(F("Format: moveall <d1> <d2> <d3> <d4> <d5>"));
-        }
-        else if (command.startsWith(F("deg "))) {
-            demoRunning = false;
-            handleDegCommand(command);
-        }
-        else if (command.startsWith(F("move "))) {
-            demoRunning = false;
-            handleMoveCommand(command);
-        }
-        // ==================== Gripper ====================
-        else if (command == F("grip")) {
-            Serial.print(F("Format: grip <degrees "));
-            Serial.print(GRIP_MIN_DEG, 1);
-            Serial.print(F(".."));
-            Serial.print(GRIP_MAX_DEG, 1);
-            Serial.println(F(">  (open/close = presets)"));
-        }
-        else if (command.startsWith(F("grip "))) {
-            handleGripCommand(command);
-        }
-        else if (command == F("open")) {
+        Serial.println(F(">> Stopped (motors still enabled)"));
+        printPos();
+    }
+    else if (command.startsWith(F("moveall "))) {
+        demoRunning = false;
+        handleMoveAllCommand(command);
+    }
+    else if (command == F("moveall")) {
+        Serial.println(F("Format: moveall <d1> <d2> <d3> <d4> <d5>"));
+    }
+    else if (command.startsWith(F("deg "))) {
+        demoRunning = false;
+        handleDegCommand(command);
+    }
+    else if (command.startsWith(F("move "))) {
+        demoRunning = false;
+        handleMoveCommand(command);
+    }
+    // ==================== Gripper ====================
+    else if (command == F("grip")) {
+        Serial.print(F("Format: grip <degrees "));
+        Serial.print(GRIP_MIN_DEG, 1);
+        Serial.print(F(".."));
+        Serial.print(GRIP_MAX_DEG, 1);
+        Serial.println(F(">  (open/close = presets)"));
+    }
+    else if (command.startsWith(F("grip "))) {
+        handleGripCommand(command);
+    }
+    else if (command == F("open")) {
+        if (gripGuardReady()) {
             gripper.open();
             Serial.print(F(">> Gripper opening ("));
             Serial.print(GRIP_OPEN_DEG, 1);
             Serial.println(F("°)"));
         }
-        else if (command == F("close")) {
+    }
+    else if (command == F("close")) {
+        if (gripGuardReady()) {
             gripper.close();
             Serial.print(F(">> Gripper closing ("));
             Serial.print(GRIP_CLOSE_DEG, 1);
             Serial.println(F("°)"));
         }
-        // ==================== Speed / Profile ====================
-        else if (command.startsWith(F("speed "))) {
-            int pct = command.substring(6).toInt();
-            if (pct < 5) pct = 5;
-            if (pct > 400) pct = 400;
-            speedProfile.setCustom((float)pct / 100.0f, (float)pct / 100.0f);
-            Serial.print(F(">> Global speed scale: "));
-            Serial.print(pct);
-            Serial.println(F("% (applies to the next move)"));
-            printSpeeds();
+    }
+    // ==================== Speed / Profile ====================
+    else if (command.startsWith(F("speed "))) {
+        int pct = command.substring(6).toInt();
+        if (pct < 5) pct = 5;
+        if (pct > 400) pct = 400;
+        speedProfile.setCustom((float)pct / 100.0f, (float)pct / 100.0f);
+        Serial.print(F(">> Global speed scale: "));
+        Serial.print(pct);
+        Serial.println(F("% (applies to the next move)"));
+        printSpeeds();
+    }
+    else if (command == F("speed")) {
+        Serial.print(F(">> Current speed scale: "));
+        Serial.print((int)(speedProfile.getMaxSpeedMultiplier() * 100.0f));
+        Serial.println(F("%"));
+    }
+    else if (command.startsWith(F("profile "))) {
+        String prof = command.substring(8);
+        prof.trim();
+        if (prof == F("slow"))        speedProfile.setProfile(PROFILE_SLOW);
+        else if (prof == F("normal")) speedProfile.setProfile(PROFILE_NORMAL);
+        else if (prof == F("fast"))   speedProfile.setProfile(PROFILE_FAST);
+        else Serial.println(F("Use: profile slow/normal/fast"));
+        printSpeeds();
+    }
+    else if (command == F("profile")) {
+        Serial.print(F(">> Current profile: "));
+        Serial.println(speedProfile.getProfileName());
+    }
+    else if (command.startsWith(F("maxspeed "))) {
+        handleAxisValueCommand(command, 9, 0);   // 0 = maxspeed
+    }
+    else if (command.startsWith(F("accel "))) {
+        handleAxisValueCommand(command, 6, 1);   // 1 = acceleration
+    }
+    else if (command.startsWith(F("homespeed "))) {
+        handleAxisValueCommand(command, 10, 2);  // 2 = homing speed
+    }
+    // ==================== Position Store ====================
+    else if (command.startsWith(F("savepos "))) {
+        int slot = command.substring(8).toInt();
+        int32_t positions[NUM_AXES];
+        for (int i = 0; i < NUM_AXES; i++) {
+            positions[i] = motorController->getAxis(i)->getCurrentPosition();
         }
-        else if (command == F("speed")) {
-            Serial.print(F(">> Current speed scale: "));
-            Serial.print((int)(speedProfile.getMaxSpeedMultiplier() * 100.0f));
-            Serial.println(F("%"));
-        }
-        else if (command.startsWith(F("profile "))) {
-            String prof = command.substring(8);
-            prof.trim();
-            if (prof == F("slow"))        speedProfile.setProfile(PROFILE_SLOW);
-            else if (prof == F("normal")) speedProfile.setProfile(PROFILE_NORMAL);
-            else if (prof == F("fast"))   speedProfile.setProfile(PROFILE_FAST);
-            else Serial.println(F("Use: profile slow/normal/fast"));
-            printSpeeds();
-        }
-        else if (command == F("profile")) {
-            Serial.print(F(">> Current profile: "));
-            Serial.println(speedProfile.getProfileName());
-        }
-        else if (command.startsWith(F("maxspeed "))) {
-            handleAxisValueCommand(command, 9, 0);   // 0 = maxspeed
-        }
-        else if (command.startsWith(F("accel "))) {
-            handleAxisValueCommand(command, 6, 1);   // 1 = acceleration
-        }
-        else if (command.startsWith(F("homespeed "))) {
-            handleAxisValueCommand(command, 10, 2);  // 2 = homing speed
-        }
-        // ==================== Position Store ====================
-        else if (command.startsWith(F("savepos "))) {
-            int slot = command.substring(8).toInt();
-            int32_t positions[NUM_AXES];
-            for (int i = 0; i < NUM_AXES; i++) {
-                positions[i] = motorController->getAxis(i)->getCurrentPosition();
-            }
-            positionStore.save(slot, positions);
-        }
-        else if (command.startsWith(F("loadpos "))) {
+        positionStore.save(slot, positions);
+    }
+    else if (command.startsWith(F("loadpos "))) {
+        if (motionGuardReady()) {
             int slot = command.substring(8).toInt();
             int32_t positions[NUM_AXES];
             if (positionStore.load(slot, positions)) {
@@ -448,126 +706,136 @@ void handleSerialCommands() {
                 Serial.println(F(">> Moving to saved position"));
             }
         }
-        else if (command == F("listpos")) {
-            positionStore.list();
-        }
-        else if (command.startsWith(F("clearpos "))) {
-            int slot = command.substring(9).toInt();
-            positionStore.clear(slot);
-            Serial.print(F(">> Position slot "));
-            Serial.print(slot);
-            Serial.println(F(" cleared"));
-        }
-        // ==================== Timer ====================
-        else if (command.startsWith(F("timer "))) {
-            // timer <ms> <axis> <degrees>
-            int firstSpace = command.indexOf(' ');
-            int secondSpace = command.indexOf(' ', firstSpace + 1);
-            int thirdSpace = command.indexOf(' ', secondSpace + 1);
+    }
+    else if (command == F("listpos")) {
+        positionStore.list();
+    }
+    else if (command.startsWith(F("clearpos "))) {
+        int slot = command.substring(9).toInt();
+        positionStore.clear(slot);
+        Serial.print(F(">> Position slot "));
+        Serial.print(slot);
+        Serial.println(F(" cleared"));
+    }
+    // ==================== Timer ====================
+    else if (command.startsWith(F("timer "))) {
+        // timer <ms> <axis> <degrees>
+        int firstSpace = command.indexOf(' ');
+        int secondSpace = command.indexOf(' ', firstSpace + 1);
+        int thirdSpace = command.indexOf(' ', secondSpace + 1);
 
-            if (secondSpace == -1) {
-                Serial.println(F("Format: timer <ms> <axis 1-5> <degrees>"));
+        if (secondSpace == -1) {
+            Serial.println(F("Format: timer <ms> <axis 1-5> <degrees>"));
+        } else {
+            unsigned long delayMs = command.substring(firstSpace + 1, secondSpace).toInt();
+            int axis = command.substring(secondSpace + 1,
+                                         (thirdSpace == -1) ? (int)command.length() : thirdSpace).toInt() - 1;
+            float degrees = (thirdSpace == -1) ? 0.0f
+                            : command.substring(thirdSpace + 1).toFloat();
+
+            if (axis < 0 || axis >= NUM_AXES) {
+                Serial.println(F("Invalid axis"));
+            } else if (degrees < AXIS_MIN_DEG[axis] || degrees > AXIS_MAX_DEG[axis]) {
+                Serial.println(F("!! Timer target out of range"));
             } else {
-                unsigned long delayMs = command.substring(firstSpace + 1, secondSpace).toInt();
-                int axis = command.substring(secondSpace + 1,
-                                             (thirdSpace == -1) ? (int)command.length() : thirdSpace).toInt() - 1;
-                float degrees = (thirdSpace == -1) ? 0.0f
-                                : command.substring(thirdSpace + 1).toFloat();
-
-                if (axis < 0 || axis >= NUM_AXES) {
-                    Serial.println(F("Invalid axis"));
-                } else if (degrees < AXIS_MIN_DEG[axis] || degrees > AXIS_MAX_DEG[axis]) {
-                    Serial.println(F("!! Timer target out of range"));
+                int32_t target = (int32_t)(degrees * DEG_TO_STEPS[axis]);
+                if (timerManager.addTimer(delayMs, axis, target)) {
+                    Serial.print(F(">> Timer set: axis "));
+                    Serial.print(axis + 1);
+                    Serial.print(F(" -> "));
+                    Serial.print(degrees, 1);
+                    Serial.print(F("° in "));
+                    Serial.print(delayMs);
+                    Serial.println(F(" ms"));
                 } else {
-                    int32_t target = (int32_t)(degrees * DEG_TO_STEPS[axis]);
-                    if (timerManager.addTimer(delayMs, axis, target)) {
-                        Serial.print(F(">> Timer set: axis "));
-                        Serial.print(axis + 1);
-                        Serial.print(F(" -> "));
-                        Serial.print(degrees, 1);
-                        Serial.print(F("° in "));
-                        Serial.print(delayMs);
-                        Serial.println(F(" ms"));
-                    } else {
-                        Serial.println(F("!! No free timer slot"));
-                    }
+                    Serial.println(F("!! No free timer slot"));
                 }
             }
         }
-        else if (command == F("timers")) {
-            Serial.print(F(">> Active timers: "));
-            Serial.println(timerManager.getActiveCount());
+    }
+    else if (command == F("timers")) {
+        Serial.print(F(">> Active timers: "));
+        Serial.println(timerManager.getActiveCount());
+    }
+    else if (command == F("cleartimers")) {
+        timerManager.clear();
+        Serial.println(F(">> All timers cleared"));
+    }
+    // ==================== Teach Mode ====================
+    else if (command == F("teach")) {
+        teachMode.startRecording();
+    }
+    else if (command == F("teach stop")) {
+        teachMode.stopRecording();
+    }
+    else if (command == F("teach step")) {
+        int32_t positions[NUM_AXES];
+        for (int i = 0; i < NUM_AXES; i++) {
+            positions[i] = motorController->getAxis(i)->getCurrentPosition();
         }
-        else if (command == F("cleartimers")) {
-            timerManager.clear();
-            Serial.println(F(">> All timers cleared"));
-        }
-        // ==================== Teach Mode ====================
-        else if (command == F("teach")) {
-            teachMode.startRecording();
-        }
-        else if (command == F("teach stop")) {
-            teachMode.stopRecording();
-        }
-        else if (command == F("teach step")) {
-            int32_t positions[NUM_AXES];
-            for (int i = 0; i < NUM_AXES; i++) {
-                positions[i] = motorController->getAxis(i)->getCurrentPosition();
-            }
-            teachMode.recordStep(positions, 1000);
-        }
-        else if (command == F("play")) {
-            teachMode.startPlayback(teachMoveCallback);
-        }
-        else if (command == F("play stop")) {
-            teachMode.stopPlayback();
-        }
-        else if (command == F("teach count")) {
-            Serial.print(F(">> Recorded steps: "));
-            Serial.println(teachMode.getStepCount());
-        }
-        // ==================== Logger ====================
-        else if (command == F("log on"))    { logger.enable(); }
-        else if (command == F("log off"))   { logger.disable(); }
-        else if (command == F("log show"))  { logger.show(); }
-        else if (command == F("log clear")) { logger.clear(); }
-        // ==================== Trajectory ====================
-        else if (command.startsWith(F("traj line "))) {
-            handleTrajLineCommand(command);
-        }
-        else if (command == F("traj stop")) {
-            trajectory.stop();
-        }
-        // ==================== IK/FK ====================
-        else if (command.startsWith(F("ik "))) {
-            handleIKCommand(command);
-        }
-        else if (command.startsWith(F("fk "))) {
-            handleFKCommand(command);
-        }
-        // ==================== Energy Manager ====================
-        else if (command == F("sleep"))         { energyManager.sleep(); gripper.detach(); }
-        else if (command == F("wake"))          { energyManager.wake(); gripper.attach(); }
-        else if (command == F("autosleep on"))  { energyManager.enableAutoSleep(); }
-        else if (command == F("autosleep off")) { energyManager.disableAutoSleep(); }
-        else if (command == F("help"))          { printSpeeds(); printUsage(); }
-        // ==================== راهنمای دستورات بدون آرگومان ====================
-        else if (command == F("move"))      { Serial.println(F("Format: move <axis 1-5> <steps>")); }
-        else if (command == F("deg"))       { Serial.println(F("Format: deg <axis 1-5> <degrees>")); }
-        else if (command == F("maxspeed"))  { Serial.println(F("Format: maxspeed <axis 1-5> <steps/s>")); }
-        else if (command == F("accel"))     { Serial.println(F("Format: accel <axis 1-5> <steps/s2>")); }
-        else if (command == F("homespeed")) { Serial.println(F("Format: homespeed <axis 1-5> <steps/s>")); }
-        else if (command == F("timer"))     { Serial.println(F("Format: timer <ms> <axis 1-5> <degrees>")); }
-        else if (command == F("ik"))        { Serial.println(F("Format: ik <x> <y> <z>")); }
-        else if (command == F("fk"))        { Serial.println(F("Format: fk <a1> <a2> <a3> <a4> <a5>")); }
-        else if (command == F("traj"))      { Serial.println(F("Format: traj line <d1> <d2> <d3> <d4> <d5> <ms> | traj stop")); }
-        else if (command == F("savepos"))   { Serial.println(F("Format: savepos <slot 0-9>")); }
-        else if (command == F("loadpos"))   { Serial.println(F("Format: loadpos <slot 0-9>")); }
-        else if (command == F("clearpos"))  { Serial.println(F("Format: clearpos <slot 0-9>")); }
-        else if (command == F("log"))       { Serial.println(F("Format: log on|off|show|clear")); }
-        else {
-            Serial.println(F("Unknown command - send 'help'"));
-        }
+        teachMode.recordStep(positions, 1000);
+    }
+    else if (command == F("play")) {
+        if (motionGuardReady()) teachMode.startPlayback(teachMoveCallback);
+    }
+    else if (command == F("play stop")) {
+        teachMode.stopPlayback();
+    }
+    else if (command == F("teach count")) {
+        Serial.print(F(">> Recorded steps: "));
+        Serial.println(teachMode.getStepCount());
+    }
+    // ==================== Logger ====================
+    else if (command == F("log on"))    { logger.enable(); }
+    else if (command == F("log off"))   { logger.disable(); }
+    else if (command == F("log show"))  { logger.show(); }
+    else if (command == F("log clear")) { logger.clear(); }
+    // ==================== Trajectory ====================
+    else if (command.startsWith(F("traj line "))) {
+        handleTrajLineCommand(command);
+    }
+    else if (command == F("traj stop")) {
+        trajectory.stop();
+        Serial.println(F(">> Trajectory stopped"));
+    }
+    // ==================== IK/FK ====================
+    else if (command.startsWith(F("ik "))) {
+        handleIKCommand(command);
+    }
+    else if (command.startsWith(F("fk "))) {
+        handleFKCommand(command);
+    }
+    // ==================== Energy Manager ====================
+    else if (command == F("sleep"))         { energyManager.sleep(); }
+    else if (command == F("wake"))          { energyManager.wake(); }
+    else if (command == F("autosleep on"))  { energyManager.enableAutoSleep(); }
+    else if (command == F("autosleep off")) { energyManager.disableAutoSleep(); }
+    else if (command == F("help"))          { printSpeeds(); printUsage(); }
+    // ==================== راهنمای دستورات بدون آرگومان ====================
+    else if (command == F("move"))      { Serial.println(F("Format: move <axis 1-5> <steps>")); }
+    else if (command == F("deg"))       { Serial.println(F("Format: deg <axis 1-5> <degrees>")); }
+    else if (command == F("maxspeed"))  { Serial.println(F("Format: maxspeed <axis 1-5> <steps/s>")); }
+    else if (command == F("accel"))     { Serial.println(F("Format: accel <axis 1-5> <steps/s2>")); }
+    else if (command == F("homespeed")) { Serial.println(F("Format: homespeed <axis 1-5> <steps/s>")); }
+    else if (command == F("timer"))     { Serial.println(F("Format: timer <ms> <axis 1-5> <degrees>")); }
+    else if (command == F("ik"))        { Serial.println(F("Format: ik <x> <y> <z>")); }
+    else if (command == F("fk"))        { Serial.println(F("Format: fk <a1> <a2> <a3> <a4> <a5>")); }
+    else if (command == F("traj"))      { Serial.println(F("Format: traj line <d1> <d2> <d3> <d4> <d5> <ms> | traj stop")); }
+    else if (command == F("savepos"))   { Serial.println(F("Format: savepos <slot 0-9>")); }
+    else if (command == F("loadpos"))   { Serial.println(F("Format: loadpos <slot 0-9>")); }
+    else if (command == F("clearpos"))  { Serial.println(F("Format: clearpos <slot 0-9>")); }
+    else if (command == F("log"))       { Serial.println(F("Format: log on|off|show|clear")); }
+    else {
+        cmdKnown = false;
+        Serial.println(F("Unknown command - send 'help'"));
+    }
+
+    if (ackMode && cmdKnown && !quietPoll &&
+        command != F("status") && command != F("ack") &&
+        command != F("ack on") && command != F("ack off")) {
+        Serial.print(F(">> ACK: "));
+        Serial.print(command);
+        Serial.println(F(" - executed"));
     }
 }
 
@@ -608,6 +876,7 @@ void printSpeeds() {
     Serial.print((int)(speedProfile.getMaxSpeedMultiplier() * 100.0f));
     Serial.print(F("%  |  profile: "));
     Serial.println(speedProfile.getProfileName());
+    pumpSerialRx();
 
     Serial.println(F("Axis  steps/deg   MAX(steps/s)  deg/s   ACCEL   HOME(steps/s)"));
     for (int i = 0; i < NUM_AXES; i++) {
@@ -624,8 +893,10 @@ void printSpeeds() {
         Serial.print(a->getAcceleration());
         Serial.print(F("     "));
         Serial.println(a->getHomingSpeed());
+        pumpSerialRx();
     }
     Serial.println(F("=================================="));
+    pumpSerialRx();
 }
 
 void printUsage() {
@@ -636,14 +907,16 @@ void printUsage() {
     Serial.println(F("  traj line <d1..d5> <ms> / traj stop"));
     Serial.println(F("  speed <pct> / profile slow|normal|fast / speeds"));
     Serial.println(F("  maxspeed|accel|homespeed <ax> <value>"));
+    pumpSerialRx();
     Serial.println(F("  enable|disable [<ax>] / estop / reset / stop"));
-    Serial.println(F("  status / demo / stopdemo"));
+    Serial.println(F("  status / pos / ack [on|off] / demo / stopdemo"));
     Serial.println(F("  savepos|loadpos|clearpos <slot> / listpos"));
     Serial.println(F("  timer <ms> <ax> <deg> / timers / cleartimers"));
     Serial.println(F("  teach / teach step / teach stop / play / play stop"));
     Serial.println(F("  ik <x> <y> <z> / fk <a1..a5>"));
     Serial.println(F("  log on|off|show|clear / sleep / wake / autosleep on|off"));
     Serial.println(F("================"));
+    pumpSerialRx();
 }
 
 void startDemo() {
@@ -682,9 +955,11 @@ void printStatus() {
         Serial.println(F(")"));
     }
 
-    // نسخه‌ی فریم‌ور در هر بلوکِ status — GUI با این خط می‌فهمد روی برد
-    // همان نسخه‌ای است که انتظار دارد (وگرنه «قدیمی» فرض می‌کند).
+    // نسخه‌ی فریم‌ور و قابلیت‌های پروتکل در هر بلوکِ status
     Serial.println(F("FW: v" FIRMWARE_VERSION));
+    Serial.println(F("Caps: CRC8,ACK,POS,GRIP"));
+    Serial.println(ackMode ? F("Ack: ON") : F("Ack: OFF"));
+    pumpSerialRx();
 
     Serial.print(F("Profile: "));
     Serial.print(speedProfile.getProfileName());
@@ -702,6 +977,7 @@ void printStatus() {
         Serial.print(motorController->getAxis(i)->isHomed() ? F("[ok] ") : F("[--] "));
     }
     Serial.println();
+    pumpSerialRx();
 
     Serial.print(F("Gripper: "));
     Serial.print(gripper.getCurrentDegrees(), 1);
@@ -716,6 +992,7 @@ void printStatus() {
     if (energyManager.isSleeping()) {
         Serial.println(F("Status: SLEEPING"));
     }
+    pumpSerialRx();
 
     for (int i = 0; i < NUM_AXES; i++) {
         Axis* axis = motorController->getAxis(i);
@@ -733,12 +1010,14 @@ void printStatus() {
         if (axis->homingFailed()) Serial.print(F(", HOME-FAIL"));
         Serial.print(F(", ES="));
         Serial.println(axis->endstopPressed() ? F("Trig") : F("Open"));
+        pumpSerialRx();
     }
     Serial.println(F("======================"));
 
     // خط همگام‌سازی موقعیت هم در status باشد: همان poll موجودِ GUI
     // اسلایدرها را با برد هم‌زمان می‌کند، بدون اینکه دستور تازه‌ای لازم باشد.
     printPos();
+    pumpSerialRx();
 }
 
 // ---------------------------------------------------------------------
@@ -777,13 +1056,20 @@ void handleMoveCommand(String command) {
     }
     int axis = command.substring(firstSpace + 1, secondSpace).toInt() - 1;
     int32_t steps = command.substring(secondSpace + 1).toInt();
-    if (axis >= 0 && axis < NUM_AXES) {
-        motorController->moveTo(axis, steps);
-        Serial.print(F("Moving axis ")); Serial.print(axis + 1);
-        Serial.print(F(" to ")); Serial.print(steps); Serial.println(F(" steps"));
-    } else {
+    if (axis < 0 || axis >= NUM_AXES) {
         Serial.println(F("Invalid axis"));
+        return;
     }
+    if (!motionGuardReady()) return;
+    if (!motorController->getAxis(axis)->isEnabled()) {
+        Serial.print(F("!! Axis "));
+        Serial.print(axis + 1);
+        Serial.println(F(" is DISABLED - send 'enable' first"));
+        return;
+    }
+    motorController->moveTo(axis, steps);
+    Serial.print(F("Moving axis ")); Serial.print(axis + 1);
+    Serial.print(F(" to ")); Serial.print(steps); Serial.println(F(" steps"));
 }
 
 void handleDegCommand(String command) {
@@ -808,6 +1094,13 @@ void handleDegCommand(String command) {
         Serial.print(F("° to "));
         Serial.print(AXIS_MAX_DEG[axis], 1);
         Serial.println(F("°)"));
+        return;
+    }
+    if (!motionGuardReady()) return;
+    if (!motorController->getAxis(axis)->isEnabled()) {
+        Serial.print(F("!! Axis "));
+        Serial.print(axis + 1);
+        Serial.println(F(" is DISABLED - send 'enable' first"));
         return;
     }
 
@@ -872,6 +1165,7 @@ void handleGripCommand(String command) {
         Serial.println(F("°)"));
         return;
     }
+    if (!gripGuardReady()) return;
 
     gripper.moveTo(degrees);
     Serial.print(F("Moving gripper to "));
@@ -914,6 +1208,7 @@ void handleMoveAllCommand(String command) {
     }
 
     for (int i = currentIdx; i < NUM_AXES; i++) steps[i] = 0;
+    if (!motionGuardReady()) return;
 
     motorController->moveAllAxes(steps);
     Serial.print(F("Moving all: "));
@@ -965,6 +1260,7 @@ void handleTrajLineCommand(String command) {
     }
 
     if (durationMs < 50) durationMs = 50;
+    if (!motionGuardReady()) return;
 
     int32_t steps[NUM_AXES];
     for (int i = 0; i < NUM_AXES; i++) {
@@ -1006,6 +1302,8 @@ void handleIKCommand(String command) {
         if (i < NUM_AXES - 1) Serial.print(F(", "));
     }
     Serial.println();
+
+    if (!motionGuardReady()) return;
 
     int32_t steps[NUM_AXES];
     for (int i = 0; i < NUM_AXES; i++) {

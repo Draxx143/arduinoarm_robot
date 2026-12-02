@@ -49,6 +49,16 @@ const S = {
   tmpSleep: false,
   pendingSlots: null,
   consoleLines: 0,
+  caps: null,
+  crcCapable: false,
+  ackCapable: false,
+  ackOn: false,
+  localAckMode: false,
+  sawPosLine: false,
+  legacyFw: false,
+  _lastSentCmd: null,
+  _lastSentAt: 0,
+  _crcRetries: 0,
 };
 
 const AXC = ["#00c2d1", "#ffb020", "#ff7a1a", "#3fb950", "#9e86ff"];
@@ -619,43 +629,58 @@ async function connectSystemPort(name) {
  * ============================================================ */
 function send(text, opts = {}) {
   if (!text) return false;
+  const clean = String(text).trim();
+  if (!clean) return false;
   const auto = !!opts.auto; /* automatic poll — keep it out of the console */
-  if (!auto && S.mode === "off") {
+  if (S.mode === "off") {
+    if (auto) return false;
     const now = Date.now();
-    addConsole("warn", "✗ not sent ('" + text + "') — connect first or start the simulator");
+    addConsole("warn", "✗ not sent ('" + clean + "') — connect first or start the simulator");
     if (now - S.lastWarnAt > 3000) {
       toast("Connect to the Arduino or turn on the simulator first", "warn");
       S.lastWarnAt = now;
     }
     return false;
   }
-  if (!auto) {
-    addConsole("tx", "» " + text);
+  /* Legacy firmware did not clear latched E-STOP on 'home' — send 'reset' first */
+  if (!auto && !opts._resetPreSent && S.mode === "serial" && S.legacyFw &&
+      S.state === "ESTOP" && /^home(?:\s+\d+)?$/i.test(clean)) {
+    send(Cmd.reset(), { auto: true, _resetPreSent: true });
+  }
+  if (!auto && !opts._retry) {
+    addConsole("tx", "» " + clean);
     /* a manual command means the user wants to SEE its reply: drop any
        suppression and give the poll a short pause so the reply is not
        interleaved with (or swallowed by) a poll response */
     S._pollBlock = false;
     S.manualAt = Date.now();
-    if (/^pos\b/i.test(text.trim())) { S._posManual = true; S._posManualAt = Date.now(); }  /* show that one POS line (plus its GRIP twin) */
+    S._lastSentCmd = clean;
+    S._lastSentAt = Date.now();
+    S._crcRetries = 0;
+    if (/^pos\b/i.test(clean)) { S._posManual = true; S._posManualAt = Date.now(); }
+    if (/^ack(?:\s+(on|off))?$/i.test(clean)) { S._ackProbeAt = Date.now(); }
   }
-  if (text === "status") S._statusFromPoll = auto; /* suppress the reply block only for polls */
+  if (clean.toLowerCase() === "status") S._statusFromPoll = auto; /* suppress the reply block only for polls */
   if (auto) {
-    /* also hide the board's echo of our own poll ("> status" / "> pos") —
-       those echoes were what filled the console several times a second and
-       pushed the user's own commands off screen */
-    S._autoEcho = text.trim().toLowerCase();
+    /* also hide the board's echo of our own poll ("> status" / "> pos") */
+    S._autoEcho = clean.toLowerCase();
     S._autoEchoAt = Date.now();
   } else {
     S._autoEcho = null;   /* a manual command shows its echo */
   }
-  if (text !== "status") addFeed("tx", "» " + text);
+  if (!auto && clean.toLowerCase() !== "status") addFeed("tx", "» " + clean);
   if (S.mode === "serial") {
-    S.serial.write(text).catch((e) => {
+    const wire = (S.crcCapable && !opts._plain) ? FW.frameCmd(clean) : clean;
+    S.serial.write(wire).catch((e) => {
+      if (S.mode !== "serial" || SerialLink._isDeviceLostError(e)) return;
       addConsole("err", "!! send error: " + e.message);
       toast("Send error: " + e.message, "err");
     });
+    if (!auto && S.localAckMode && !/^(ack|pos|status)\b/i.test(clean)) {
+      addConsole("rx", `>> ACK: ${clean} - sent (local)`);
+    }
   } else if (S.sim) {
-    S.sim.handle(text);
+    S.sim.handle(clean);
   }
   return true;
 }
@@ -663,13 +688,12 @@ function send(text, opts = {}) {
 function rxLine(line) {
   const t = line.trim();
   if (boardTextScore(t).known) S._sawBoardText = true;   /* این واقعاً حرفِ برد است */
-  /* ">> POS ..." is the slider-sync channel: it arrives several times a
-     second, so it is parsed but never printed (the console would drown). */
   const isPosSync = /^>>\s*POS\s/.test(t);
   const isGripSync = /^>>\s*GRIP\s/.test(t);   /* v1.0.42: جفتِ POS */
+  const isCrcErr = /^!!\s*CRC_ERR\b/.test(t);
   if (/^>>\s*ALL JOINTS HOMED/i.test(t)) zeroHomedSliders();
-  /* firmware complaints ("!! ...") must be impossible to miss */
-  if (/^!!/.test(t)) {
+  /* firmware complaints ("!! ...") must be impossible to miss (skip silent CRC auto-retry) */
+  if (/^!!/.test(t) && !isCrcErr && !(S.inStatus && /^!!\s*EMERGENCY STOP ACTIVE/i.test(t))) {
     const now = Date.now();
     if (now - (S._lastFwErrAt || 0) > 2500) {
       S._lastFwErrAt = now;
@@ -677,13 +701,13 @@ function rxLine(line) {
     }
   }
 
-  if (t.startsWith(">> Ack mode ON")) setAckUI(true);
-  else if (t.startsWith(">> Ack mode OFF")) setAckUI(false);
+  if (t.startsWith(">> Ack mode ON")) { S.ackOn = true; S.localAckMode = false; setAckUI(true); }
+  else if (t.startsWith(">> Ack mode OFF")) { S.ackOn = false; S.localAckMode = false; setAckUI(false); }
 
   /* ---- status block: loose matching + hard caps (suppression can never stick) ---- */
   const RE_STATUS_HEADER = /^=*\s*System Status/;
   const RE_STATUS_FOOTER = /^={6,}$/;   /* any long '=' run closes the block */
-  const RE_BLOCK_BREAKER = /^(Moving |>> |!!|Format:|Invalid|Unknown|Saved |Loaded |Slot )/;
+  const RE_BLOCK_BREAKER = /^(Moving |>> (?!POS\b|GRIP\b)|!!(?!\s*EMERGENCY STOP ACTIVE)|Format:|Invalid|Unknown|Saved |Loaded |Slot )/;
   /* the echo of a command the GUI sent itself (a poll), not of the user's */
   const echoOf = /^>(?!>)\s*(.+)$/.exec(t);
   const isAutoEcho = !!echoOf && S._autoEcho != null &&
@@ -692,6 +716,7 @@ function rxLine(line) {
 
   if (RE_STATUS_HEADER.test(t)) {
     S.inStatus = true;
+    S._statusPollDoneAt = Date.now();
     /* a poll-triggered block is parsed but not printed */
     S._pollBlock = S._statusFromPoll === true;
     S._statusFromPoll = false;
@@ -709,6 +734,10 @@ function rxLine(line) {
     if (show) addConsole("rx", line);
     S.demo = S.tmpDemo || { running: false, step: 0, total: FW.DEMO_MOVES.length };
     S.sleeping = S.tmpSleep;
+    /* Legacy firmware has no >> POS line after status: sync sliders from Axis 1..5 lines */
+    if (S.mode === "serial" && (S.posUnsupported || !S.sawPosLine)) {
+      applyJointPos(S.axes.map((a) => a.deg));
+    }
     renderStats();
     renderEnergy();
     renderSlots();
@@ -717,23 +746,18 @@ function rxLine(line) {
   if (S.inStatus && S._pollBlock) {
     S._blockLines = (S._blockLines || 0) + 1;
     if (S._blockLines > 30 || RE_BLOCK_BREAKER.test(t)) {
-      /* safety valve: a real reply line or an over-long block ends suppression */
+      /* safety valve: a real reply line or an over-long block ends suppression
+         — fall through so Parse.line() still processes it! */
       S.inStatus = false;
       S._pollBlock = false;
-      addConsole("rx", line);
-      return;
+      if (!isCrcErr) addConsole("rx", line);
     }
     /* parsing only — no console spam */
-  } else if (isAutoEcho) {
-    /* "> status" / "> pos" from our own poll: silent */
+  } else if (isAutoEcho || isCrcErr) {
+    /* "> status" / "> pos" from our own poll or auto-retried CRC_ERR: silent */
   } else if (isPosSync) {
-    /* POS is never printed — except for one the user asked for by typing "pos".
-       The flag is NOT cleared here: the GRIP line arrives right after it and
-       belongs to the same reply, so both are shown together. The 2s window
-       keeps the flag from leaking into a later poll on old firmware. */
     if (S._posManual && Date.now() - (S._posManualAt || 0) < 2000) addConsole("rx", line);
   } else if (isGripSync) {
-    /* the POS twin: same silence rule, but this is where the manual flag dies */
     if (S._posManual && Date.now() - (S._posManualAt || 0) < 2000) addConsole("rx", line);
     S._posManual = false;
   } else {
@@ -855,16 +879,51 @@ function rxLine(line) {
       S.demo.running = false;
       break;
     case "pos":                       /* v1.0.36: board-driven slider sync */
+      S.sawPosLine = true;
+      enablePosPollIfNeeded();
       applyJointPos(ev.deg);
       break;
     case "grip":                      /* v1.0.42: gripper slider sync */
       applyGripPos(ev.deg);
       break;
+    case "caps":
+      S.caps = new Set(ev.caps);
+      S.crcCapable = S.caps.has("CRC8");
+      S.ackCapable = S.caps.has("ACK");
+      if (S.caps.has("POS")) {
+        S.sawPosLine = true;
+        enablePosPollIfNeeded();
+      }
+      break;
+    case "ackMode":
+      S.ackOn = ev.on;
+      S.localAckMode = false;
+      setAckUI(ev.on);
+      break;
+    case "ackExec":
+      addFeed("rx-ok", "✓ ACK: " + ev.cmd);
+      break;
+    case "crcError":
+      if (S.mode === "serial" && S._lastSentCmd &&
+          Date.now() - (S._lastSentAt || 0) < 1500 &&
+          (S._crcRetries || 0) < 2) {
+        S._crcRetries = (S._crcRetries || 0) + 1;
+        send(S._lastSentCmd, { _retry: true });
+      } else {
+        addConsole("warn", "!! Serial noise corrupted command (CRC_ERR) — please retry");
+        toast("Serial noise detected (CRC_ERR)", "warn");
+      }
+      break;
+    case "axisHomed":
+      toast("✓ Axis homed", "ok");
+      break;
     case "fw":                        /* v1.0.38: firmware version gate */
       S.fwVersion = ev.version;
-      if (!FW.versionOk(ev.version) && !S._fwWarned) {
+      S.legacyFw = !FW.versionOk(ev.version);
+      enablePosPollIfNeeded();
+      if (S.legacyFw && !S._fwWarned) {
         S._fwWarned = true;
-        toast(`Board firmware is v${ev.version} — v${FW.EXPECTED_FW}+ required. Flash firmware/RobotArm_Firmware/, then reconnect.`, "err", 9000);
+        toast(`Board firmware is v${ev.version} — v${FW.EXPECTED_FW}+ recommended (legacy compatibility mode active).`, "warn", 7000);
       }
       break;
     case "rangeError":
@@ -873,6 +932,13 @@ function rxLine(line) {
     case "unknown":
       /* if this "unknown" came from our own sync poll, silence it instead */
       if (disablePosIfUnsupported()) break;
+      if (S._ackProbeAt && Date.now() - S._ackProbeAt < 1500) {
+        S._ackProbeAt = 0;
+        S.localAckMode = !!S.ackOn;
+        setAckUI(S.localAckMode);
+        addConsole("sys", `[SYS] Board firmware does not support 'ack' natively — local ACK mode ${S.localAckMode ? "ON" : "OFF"}`);
+        break;
+      }
       toast("Unknown command — see the Reference tab", "warn");
       break;
     case "homingStart": toast("Smart homing started…", "info"); break;
@@ -904,6 +970,23 @@ function setStateUI(key) {
  * ============================================================ */
 function setMode(mode) {
   S.mode = mode;
+  document.body.classList.toggle("sim-mode", mode === "sim");
+  if (mode === "off") {
+    for (const k in _jtPending) {
+      if (_jtPending[k] && _jtPending[k].t) clearTimeout(_jtPending[k].t);
+      _jtPending[k] = null;
+    }
+    if (_gripLiveT) { clearTimeout(_gripLiveT); _gripLiveT = null; }
+    S.caps = null;
+    S.crcCapable = false;
+    S.ackCapable = false;
+    S.ackOn = false;
+    S.localAckMode = false;
+    S.sawPosLine = false;
+    S.legacyFw = false;
+    S.fwVersion = null;
+    S._fwWarned = false;
+  }
   renderConnCard();
   const led = $("led");
   led.className = "led" + (mode === "serial" ? " on" : mode === "sim" ? " sim" : "");
@@ -918,8 +1001,12 @@ function setMode(mode) {
 function startSim() {
   if (S.mode === "serial") { toast("Disconnect the serial link first", "warn"); return; }
   S.sim = new SimFirmware((l) => rxLine(l));
+  S.ackOn = false;
+  S.localAckMode = false;
+  setAckUI(false);
   setMode("sim");
   setStateUI("INIT");
+  syncSimFrame(true);
   ["======================================",
    "5 DOF Robot Arm - TEST MODE (No ROS)",
    "[SIM] Firmware simulator running in-app",
@@ -1214,15 +1301,18 @@ function bindLinkEvents(link) {
     S._sawBoardText = false; S._baudWarned = false; S._correcting = false;
     S._eioExplained = false;
     renderConnCard();
-    setTimeout(() => send(Cmd.status(), { auto: true }), 600);
+    setTimeout(() => { if (S.mode === "serial") send(Cmd.status(), { auto: true }); }, 600);
     /* second hello after the bootloader window: boards that reboot on open
      * (DTR pulse) answer this one and the UI syncs right after boot */
-    setTimeout(() => send(Cmd.status(), { auto: true }), 3000);
+    setTimeout(() => { if (S.mode === "serial") send(Cmd.status(), { auto: true }); }, 3000);
   };
-  link.onDisconnect = () => {
+  link.onDisconnect = (info) => {
     const was = S.mode === "serial";
     if (was) setMode("off");
     addConsole("sys", "[SYS] link closed");
+    if (was && info && info.unexpected && !S._userClosed && !IpcSerialLink.supported) {
+      toast("Arduino disconnected", "warn", 3500);
+    }
     renderConnCard();
     /* افتِ ناگهانی (نه به خواستِ کاربر) → خودمان دنبالش می‌رویم */
     const path = link.activeLabel || "";
@@ -1233,13 +1323,16 @@ function bindLinkEvents(link) {
   };
   link.onLine = (l) => rxLine(l);
   link.onNotice = (m) => {
-    /* پل اطلاع می‌دهد که یک فرایندِ جامانده را متوقف کرد — همان چیزی که
-       «دستور می‌رود ولی جواب برنمی‌گردد» را می‌سازد، پس باید دیده شود. */
     addConsole("sys", "[SYS] " + m);
   };
   link.onError = (m) => {
+    if (S.mode !== "serial") return;
+    if (SerialLink._isDeviceLostError({ message: m })) return;
+    const now = Date.now();
+    if (S._lastSerialErrMsg === m && now - (S._lastSerialErrAt || 0) < 3000) return;
+    S._lastSerialErrMsg = m;
+    S._lastSerialErrAt = now;
     addConsole("err", "!! " + m);
-    /* Errno 5 = دستگاه از BUS افتاد. اولین بار کامل توضیح بده، بعد خلاصه. */
     if (/Errno 5|Input\/output error/i.test(String(m)) && !S._eioExplained) {
       S._eioExplained = true;
       addConsole("warn", "!! [Errno 5] means the CH340 stopped answering — the board dropped OFF THE USB BUS. It is electrical, not software: EMI from the stepper wiring, a power dip, or a long/thin cable. The app now waits for it to come back by itself.");
@@ -1253,6 +1346,13 @@ bindLinkEvents(S.serial);
 /* ============================================================
  * Polling
  * ============================================================ */
+function enablePosPollIfNeeded() {
+  if (S.mode !== "serial" || S.posUnsupported || S.posTimer) return;
+  if (S.sawPosLine || S.fwVersion || (S.caps && S.caps.has("POS"))) {
+    S.posTimer = setInterval(pollPos, 330);
+  }
+}
+
 function restartPoll() {
   /* every fresh connection gives the POS channel another chance — the board
      may have been reflashed in the meantime */
@@ -1261,12 +1361,13 @@ function restartPoll() {
   S.pollTimer = null;
   if (S.posTimer) clearInterval(S.posTimer);
   S.posTimer = null;
+  if (S.mode === "off") return;
   const v = parseInt($("selPoll").value, 10);
-  if (v > 0 && S.mode !== "off") S.pollTimer = setInterval(pollStatus, v);
-  /* Slider sync, independent of the status rate: "pos" is one short line with
-     no echo, so asking 3x a second costs nothing and the sliders now follow
-     motion started anywhere else (typed console, teach, timer, macro). */
-  if (S.mode !== "off") S.posTimer = setInterval(pollPos, 330);
+  if (v > 0) S.pollTimer = setInterval(pollStatus, v);
+  /* In simulator mode, syncSimFrame() updates at 60 FPS directly without polling.
+     On real serial hardware, start 'pos' polling as soon as we confirm the board
+     speaks the modern protocol (so legacy pre-pos firmware never gets 'Unknown command'). */
+  if (S.mode === "serial") enablePosPollIfNeeded();
 }
 
 /* A board running older firmware does not know "pos". As soon as we see that,
@@ -1286,13 +1387,15 @@ function disablePosIfUnsupported() {
 
 function pollStatus() {
   if (S.mode === "off") return;
+  if (S.inStatus) return;
   /* pause briefly after a manual command so its reply lands clean and readable */
   if (Date.now() - (S.manualAt || 0) < 900) return;
   send(Cmd.status(), { auto: true });
 }
 
 function pollPos() {
-  if (S.mode === "off") return;
+  if (S.mode !== "serial") return;
+  if (S.inStatus) return;
   if (Date.now() - (S.manualAt || 0) < 900) return;
   /* drag-safe: never yank a value out from under the user's cursor */
   const ae = document.activeElement;
@@ -1405,10 +1508,27 @@ function buildJoints() {
     window.addEventListener("pointerup", () => { if (S.jHeld) S.jHeld[i] = false; });
     slider.addEventListener("pointercancel", () => { if (S.jHeld) S.jHeld[i] = false; });
     slider.addEventListener("blur", () => { if (S.jHeld) S.jHeld[i] = false; });
-    slider.addEventListener("input", () => sync(+slider.value, true));
+    slider.addEventListener("input", () => {
+      const v = sync(+slider.value, true);
+      S.lastJointInputAt = Date.now();
+      if ($("swLive") && $("swLive").checked) {
+        if (S.mode === "sim" && S.sim) {
+          S.sim.streamAxisDeg(i, S.degMode ? v : Kin.stepsToDeg(i, v));
+        } else if (S.mode === "serial") {
+          sendJointLive(i, v);
+        }
+      }
+    });
     slider.addEventListener("change", () => {
       const v = sync(+slider.value, true);
-      if ($("swLive").checked) sendJointLive(i, v);
+      S.lastJointInputAt = Date.now();
+      if ($("swLive") && $("swLive").checked) {
+        if (S.mode === "sim" && S.sim) {
+          S.sim.streamAxisDeg(i, S.degMode ? v : Kin.stepsToDeg(i, v));
+        } else {
+          sendJointLive(i, v);
+        }
+      }
     });
     num.addEventListener("change", () => {
       const v = sync(+num.value || 0, false);
@@ -1611,10 +1731,19 @@ function buildGripper() {
   window.addEventListener("pointerup", () => { S.gripHeld = false; });
   slider.addEventListener("pointercancel", () => { S.gripHeld = false; });
   slider.addEventListener("blur", () => { S.gripHeld = false; });
-  slider.addEventListener("input", () => sync(+slider.value, true));
+  slider.addEventListener("input", () => {
+    const v = sync(+slider.value, true);
+    if ($("swLive") && $("swLive").checked) {
+      if (S.mode === "sim" && S.sim) S.sim.streamGripDeg(v);
+      else if (S.mode === "serial") sendGripLive(v);
+    }
+  });
   slider.addEventListener("change", () => {
     const v = sync(+slider.value, true);
-    if ($("swLive").checked) sendGripLive(v);
+    if ($("swLive") && $("swLive").checked) {
+      if (S.mode === "sim" && S.sim) S.sim.streamGripDeg(v);
+      else sendGripLive(v);
+    }
   });
   num.addEventListener("change", () => {
     const v = sync(+num.value || 0, false);
@@ -2454,6 +2583,11 @@ function bindActions() {
   bindClick("btnClearTimers", () => send(Cmd.clearTimers()));
   bindClick("btnSleep", () => send(Cmd.sleep()));
   bindClick("btnWake", () => send(Cmd.wake()));
+  bindChange("swAutoSleep", (e) => {
+    S.autoSleep = !!e.target.checked;
+    send(Cmd.autoSleep(S.autoSleep));
+    renderEnergy();
+  });
 
   /* --- on-board logger --- */
   bindClick("btnLogOn", () => send(Cmd.logOn()));
@@ -2463,13 +2597,52 @@ function bindActions() {
 }
 
 /* ============================================================
- * Main loop & init
+ * Main loop & 60 FPS Simulator Frame Sync
  * ============================================================ */
+function syncSimFrame(force = false) {
+  if (S.mode !== "sim" || !S.sim) return;
+  const sim = S.sim;
+  if (force || S.state !== sim.state) setStateUI(sim.state);
+  if (force || S.sleeping !== sim.sleeping || S.autoSleep !== sim.autoSleep) {
+    S.sleeping = sim.sleeping;
+    S.autoSleep = sim.autoSleep;
+    renderEnergy();
+  }
+  const degs = sim.getAnglesDeg();
+  let posChanged = force;
+  for (let i = 0; i < 5; i++) {
+    const a = S.axes[i];
+    const st = Math.round(sim.pos[i]);
+    const dg = degs[i];
+    const mov = Math.abs(sim.pos[i] - sim.target[i]) > 0.05 || !!sim.traj;
+    const homed = sim.homed[i];
+    const en = sim.enabled[i];
+    if (force || Math.abs(a.deg - dg) > 0.02 || a.steps !== st ||
+        a.homed !== homed || a.enabled !== en || a.moving !== mov) {
+      a.deg = dg;
+      a.steps = st;
+      a.homed = homed;
+      a.enabled = en;
+      a.moving = mov;
+      renderAxisCard(i);
+      posChanged = true;
+    }
+  }
+  if (posChanged) applyJointPos(degs);
+  const g = sim.getGripDeg();
+  if (force || S.gripDeg === null || Math.abs((S.gripDeg || 0) - g) > 0.05) {
+    applyGripPos(g);
+  }
+}
+
 let _lastT = performance.now();
 function mainLoop(t) {
   const dt = Math.min(100, t - _lastT);
   _lastT = t;
-  if (S.sim) S.sim.tick();
+  if (S.sim) {
+    S.sim.tick(dt / 1000);
+    syncSimFrame(false);
+  }
   requestAnimationFrame(mainLoop);
 }
 
@@ -2651,10 +2824,11 @@ function init() {
   $("btnAck").onclick = () => {
     if (S.mode === "off") { toast("Connect to the Arduino (or start the simulator) first", "warn"); return; }
     const on = !$("btnAck").classList.contains("on");
+    S.ackOn = on;
     setAckUI(on); /* instant feedback — the board's reply re-syncs it */
-    if (on) toast("Board goes SILENT — no serial output at all (telemetry pauses too)", "warn", 5000);
-    else toast("Confirmations ON — board replies >> ACK: <cmd> after each command", "ok", 5000);
-    send(on ? "ack on" : "ack off");
+    if (on) toast("ACK confirmations ON — board replies >> ACK: <cmd> after each command", "ok", 3500);
+    else toast("ACK confirmations OFF — compact serial output", "info", 3000);
+    send(Cmd.ack(on));
   };
   $("hdrScan").onclick = async () => { S._sysPorts = null; await renderConnCard();
     addConsole("sys", "[SYS] port scan: " + Math.max(0, ($("hdrPort") ? $("hdrPort").length : 1) - 1) + " device(s)"); };

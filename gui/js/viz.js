@@ -18,8 +18,9 @@ class ArmViz {
     this.trail = [];                  // رد نوک بازو (مختصات mm در نمای بغل)
     this._lastTip = null;
     this._pulse = 0;
+    this._dirty = true;
     this._resize();
-    window.addEventListener("resize", () => this._resize());
+    window.addEventListener("resize", () => { this._resize(); this._dirty = true; });
   }
 
   _resize() {
@@ -30,11 +31,18 @@ class ArmViz {
     this.canvas.height = Math.round(r.height * dpr);
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this.w = r.width; this.h = r.height;
+    this._dirty = true;
   }
 
-  setAngles(deg5) { this.current = deg5.slice(); }
-  setTargets(deg5) { this.target = deg5.slice(); }
-  setState(s) { this.state = s; }
+  setAngles(deg5, direct = false) {
+    this.current = deg5.slice();
+    if (direct) {
+      this.display = deg5.slice();
+    }
+    this._dirty = true;
+  }
+  setTargets(deg5) { this.target = deg5.slice(); this._dirty = true; }
+  setState(s) { if (this.state !== s) { this.state = s; this._dirty = true; } }
 
   /* هندسه‌ی بازو از زوایا (مطابق Kin.fk) */
   geometry(angles) {
@@ -51,12 +59,22 @@ class ArmViz {
 
   frame(dtMs) {
     if (!this.w) this._resize();
-    const k = 1 - Math.pow(0.0025, dtMs / 1000); // lerp نرم مستقل از فریم‌ریت
+    const k = 1 - Math.pow(0.0004, dtMs / 1000); // lerp نرم برای نمونه‌های سریال
+    let settled = true;
     for (let i = 0; i < 5; i++) {
-      this.display[i] += (this.current[i] - this.display[i]) * k;
-      if (Math.abs(this.current[i] - this.display[i]) < 0.02) this.display[i] = this.current[i];
+      const diff = this.current[i] - this.display[i];
+      if (Math.abs(diff) >= 0.015) {
+        this.display[i] += diff * k;
+        settled = false;
+      } else if (this.display[i] !== this.current[i]) {
+        this.display[i] = this.current[i];
+        this._dirty = true;
+      }
     }
     this._pulse += dtMs;
+    const activeAnim = !settled || this.state === "MOVING" || this.state === "HOMING" || this.state === "ESTOP";
+    if (!activeAnim && !this._dirty) return;
+    this._dirty = false;
     this._sampleTrail();
     this._render();
   }

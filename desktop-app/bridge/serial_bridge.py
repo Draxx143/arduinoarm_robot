@@ -15,7 +15,7 @@ after the reset pulse. That is what makes "Connected" deterministic: the
 desktop app cannot send its first command into the bootloader window.
 Readers that do not know N: lines must simply ignore them.
 """
-import os, sys, termios, base64, threading, time
+import os, sys, errno, termios, base64, threading, time
 
 # Boot-handshake markers: substrings of the banner that setup() in
 # firmware/RobotArm_Firmware/RobotArm_Firmware.ino always prints
@@ -23,6 +23,16 @@ import os, sys, termios, base64, threading, time
 # No new firmware protocol was invented — these lines already existed.
 BANNER_MARKERS = (b"AXIS-5 Firmware", b"System initialized.")
 READY_WAIT_S_DEFAULT = 5.0
+
+# Fatal OS errnos indicating physical USB/tty unplug rather than a transient
+# write issue — exit once with X:disconnected instead of spamming E: on every poll.
+DISC_ERRNOS = frozenset((
+    errno.EIO,
+    errno.ENODEV,
+    errno.ENXIO,
+    errno.EBADF,
+    errno.EPIPE,
+))
 
 def die(msg):
     sys.stdout.write("E:" + base64.b64encode(msg.encode()).decode() + "\n")
@@ -153,14 +163,30 @@ def main():
     snoop = bytearray()
 
     stop = threading.Event()
+    x_lock = threading.Lock()
+    x_sent = [False]
+
+    def emit_exit(reason=""):
+        with x_lock:
+            if x_sent[0]:
+                return
+            x_sent[0] = True
+        try:
+            sys.stdout.write("X:" + reason + "\n")
+            sys.stdout.flush()
+        except Exception:
+            pass
+
     def reader():
+        unplugged = False
         while not stop.is_set():
             try:
                 d = os.read(fd, 4096)
             except BlockingIOError:
                 time.sleep(0.004)
                 continue
-            except OSError:
+            except OSError as e:
+                unplugged = (e.errno in DISC_ERRNOS)
                 break
             if d:
                 sys.stdout.write("D:" + base64.b64encode(d).decode() + "\n")
@@ -174,8 +200,16 @@ def main():
                     del snoop[:-4096]
                     if any(m in snoop for m in BANNER_MARKERS):
                         banner_event.set()
-        sys.stdout.write("X:\n")
-        sys.stdout.flush()
+            else:
+                time.sleep(0.004)
+        stop.set()
+        emit_exit("disconnected" if unplugged else "")
+        if unplugged:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            os._exit(0)
     t = threading.Thread(target=reader, daemon=True)
     t.start()
 
@@ -195,6 +229,8 @@ def main():
     log("ready (R:) — commands are allowed from here on")
 
     for line in sys.stdin:
+        if stop.is_set():
+            break
         line = line.strip()
         if not line:
             continue
@@ -202,11 +238,16 @@ def main():
             try:
                 os.write(fd, base64.b64decode(line[2:]))
             except OSError as e:
+                if e.errno in DISC_ERRNOS:
+                    stop.set()
+                    emit_exit("disconnected")
+                    break
                 sys.stdout.write("E:" + base64.b64encode(str(e).encode()).decode() + "\n")
                 sys.stdout.flush()
         elif line.startswith("C:"):
             break
     stop.set()
+    emit_exit("")
     time.sleep(0.05)
     try:
         os.close(fd)

@@ -35,6 +35,8 @@ const ID_BASE = 1000000;
 let seq = ID_BASE;
 const sessions = new Map();
 
+const RE_DISC_ERR = /input\/output error|\beio\b|\benodev\b|\benxio\b|\bebadf\b|no such device|device disconnected|broken pipe|port not open/i;
+
 /* مسیرِ اسکریپتِ پل — در بسته‌ی نصبی از asar بیرون آورده می‌شود
  * (asarUnpack: bridge/**) چون python3 نمی‌تواند از داخل asar اجرا شود. */
 function bridgeScriptPath() {
@@ -121,11 +123,25 @@ function openBridge(o) {
           let msg = line.slice(2);
           try { msg = Buffer.from(msg, "base64").toString("utf8"); } catch (e) {}
           /* پیش از ready: همین علتِ وصل‌نشدن است → به کاربر بگو */
-          if (!rec.ready) fail(msg);
-          else send("serialport:error", msg);
+          if (!rec.ready) {
+            fail(msg);
+          } else if (!rec.done && RE_DISC_ERR.test(msg)) {
+            /* کشیده‌شدنِ کابل USB وسطِ کار = قطعِ تمیزِ یک‌باره، نه رگبار خطا */
+            rec.done = true;
+            sessions.delete(id);
+            try { child.kill(); } catch (e) {}
+            send("serialport:closed", id);
+          } else if (!rec.done) {
+            send("serialport:error", msg);
+          }
         } else if (line.startsWith("X:")) {
-          if (!rec.ready) fail("bridge exited before the port opened (" + portPath + ")");
-          else { rec.done = true; sessions.delete(id); send("serialport:closed", id); }
+          if (!rec.ready) {
+            fail("bridge exited before the port opened (" + portPath + ")");
+          } else if (!rec.done) {
+            rec.done = true;
+            sessions.delete(id);
+            send("serialport:closed", id);
+          }
         }
       }
     });
