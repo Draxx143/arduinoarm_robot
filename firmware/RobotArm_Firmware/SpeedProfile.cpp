@@ -48,6 +48,32 @@ void SpeedProfileManager::setProfile(SpeedProfile profile) {
     Serial.println(F("%)"));
 }
 
+void SpeedProfileManager::restoreProfile(SpeedProfile profile, float mult) {
+    _currentProfile = profile;
+    switch (profile) {
+        case PROFILE_SLOW:
+            _maxSpeedMult = (float)PROFILE_SLOW_PERCENT / 100.0f;
+            _accelMult    = _maxSpeedMult;
+            break;
+        case PROFILE_NORMAL:
+            _maxSpeedMult = 1.0f;
+            _accelMult    = 1.0f;
+            break;
+        case PROFILE_FAST:
+            _maxSpeedMult = (float)PROFILE_FAST_PERCENT / 100.0f;
+            _accelMult    = _maxSpeedMult;
+            break;
+        case PROFILE_CUSTOM:
+        default:
+            _currentProfile = PROFILE_CUSTOM;
+            if (!(mult >= 0.05f && mult <= 4.0f)) mult = 1.0f;
+            _maxSpeedMult = mult;
+            _accelMult    = mult;
+            break;
+    }
+    apply();
+}
+
 SpeedProfile SpeedProfileManager::getProfile() {
     return _currentProfile;
 }

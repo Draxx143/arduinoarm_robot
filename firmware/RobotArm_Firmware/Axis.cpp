@@ -897,6 +897,35 @@ void Axis::setPosition(int32_t position) {
     SREG = sreg;
 }
 
+void Axis::restoreState(int32_t position, bool homed) {
+    if (position < _softMin) position = _softMin;
+    if (position > _softMax) position = _softMax;
+    // ایمنی سخت‌افزاری: اگر هنگام بوت سوئیچ endstop واقعاً فشرده است،
+    // به پرچم هوم اعتماد نمی‌کنیم تا موتور به انتهای کورس برخورد نکند.
+    if (homed && endstopPressed()) {
+        homed = false;
+    }
+    uint8_t sreg = SREG;
+    cli();
+    _currentPosition = position;
+    _targetPosition  = position;
+    _homed           = homed;
+    _backoffDone     = homed;
+    _homing          = false;
+    _moving          = false;
+    _active          = false;
+    _homeFault       = false;
+    _homeFaultCode   = HOME_FAULT_NONE;
+    _homeState       = homed ? HOME_DONE : HOME_IDLE;
+    _counter         = 0;
+    _interval        = 0;
+    _stepsToGo       = 0;
+    SREG = sreg;
+    if (homed) {
+        enableMotor();
+    }
+}
+
 void Axis::setDirectionInverted(bool invert) {
     _invertDir = invert;
 }

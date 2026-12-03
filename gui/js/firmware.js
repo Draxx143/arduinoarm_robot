@@ -12,7 +12,7 @@ const FW = {
   BAUD: 115200,
 
   /* v1.0.44: فریم‌ور با بافر سریال ۲۵۶ بایتی غیرمسدودساز، CRC-8، ACK و گاردهای ایمنی */
-  EXPECTED_FW: "1.0.45",
+  EXPECTED_FW: "1.0.46",
 
   /* CRC-8-ATM (poly=0x07, init=0x00) — دقیقاً هم‌ارز serialCrc8() در فریم‌ور */
   crc8(str) {
@@ -56,15 +56,19 @@ const FW = {
     return { framed: false, ok: true, cmd: s };
   },
 
+  cmpVersion(vA, vB) {
+    const parse = (v) => String(v || "").trim().replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+    const a = parse(vA), b = parse(vB);
+    for (let i = 0; i < 3; i++) {
+      if ((a[i] || 0) > (b[i] || 0)) return 1;
+      if ((a[i] || 0) < (b[i] || 0)) return -1;
+    }
+    return 0;
+  },
+
   versionOk(reported) {
     if (!reported) return false;
-    const parse = (v) => String(v).trim().replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
-    const a = parse(reported), b = parse(this.EXPECTED_FW);
-    for (let i = 0; i < 3; i++) {
-      if ((a[i] || 0) > (b[i] || 0)) return true;
-      if ((a[i] || 0) < (b[i] || 0)) return false;
-    }
-    return true;
+    return this.cmpVersion(reported, this.EXPECTED_FW) >= 0;
   },
 
 
@@ -284,6 +288,8 @@ const Cmd = {
   wake: () => "wake",
   autoSleep: (on) => `autosleep ${on ? "on" : "off"}`,
   ack: (on) => (on === undefined ? "ack" : `ack ${on ? "on" : "off"}`),
+  saveState: () => "savestate",
+  clearState: () => "clearstate",
   trajLine: (deg5, ms) => `traj line ${deg5.map((d) => Fmt.num(d)).join(" ")} ${Math.max(50, Math.round(ms || 1000))}`,
 };
 
@@ -329,6 +335,9 @@ const Parse = {
   RX_ACK_MODE: /^>>\s*Ack mode\s+(ON|OFF)\b/i,
   RX_ACK_EXEC: /^>>\s*ACK:\s*(.+?)\s*-\s*executed$/,
   RX_CRC_ERR: /^!!\s*CRC_ERR\b/,
+  RX_NVM_RESTORED: /^>>\s*NVM:\s*restored\s*\(([^,]+),\s*homed=(\d+)\/(\d+)\)/i,
+  RX_NVM_SAVED: /^>>\s*NVM:\s*state saved/i,
+  RX_NVM_CLEARED: /^>>\s*NVM:\s*saved state cleared/i,
   RX_POS: /^>>\s*POS\s+(-?[\d.]+),(-?[\d.]+),(-?[\d.]+),(-?[\d.]+),(-?[\d.]+)$/,
   RX_GRIP: /^>>\s*GRIP\s+(-?[\d.]+)$/,   /* v1.0.42: موقعیت پنجه، چسبیده به POS */
   RX_ESTOP_CLEARED: /^>>\s*E-STOP cleared by homing request/,
@@ -406,6 +415,11 @@ const Parse = {
     if ((m = t.match(this.RX_ACK_MODE))) return { type: "ackMode", on: m[1].toUpperCase() === "ON" };
     if ((m = t.match(this.RX_ACK_EXEC))) return { type: "ackExec", cmd: m[1].trim() };
     if (this.RX_CRC_ERR.test(t)) return { type: "crcError", msg: t };
+    if ((m = t.match(this.RX_NVM_RESTORED))) {
+      return { type: "nvmRestored", source: m[1].trim(), homed: +m[2], total: +m[3] };
+    }
+    if (this.RX_NVM_SAVED.test(t)) return { type: "nvmSaved" };
+    if (this.RX_NVM_CLEARED.test(t)) return { type: "nvmCleared" };
     if ((m = t.match(this.RX_IK))) {
       const angles = m[1].split(",").map((s) => parseFloat(s));
       return { type: "ikResult", angles };
@@ -459,10 +473,12 @@ const COMMAND_REF = [
   { cmd: "grip", args: "<deg>", desc: "حرکت پنجه به زاویه‌ی درجه (سروو روی پین ۱۹)", cat: "پنجه", chip: false },
   { cmd: "open", args: "", desc: "باز کردن پنجه (GRIP_OPEN_DEG)", cat: "پنجه", chip: true },
   { cmd: "close", args: "", desc: "بستن پنجه (GRIP_CLOSE_DEG)", cat: "پنجه", chip: true },
-  { cmd: "savepos", args: "<slot>", desc: "ذخیره موقعیت فعلی در اسلات (0-9)", cat: "حافظه", chip: false },
+  { cmd: "savepos", args: "<slot>", desc: "ذخیره موقعیت فعلی در اسلات (0-9) در حافظه‌ی دائمی EEPROM", cat: "حافظه", chip: false },
   { cmd: "loadpos", args: "<slot>", desc: "فراخوانی و حرکت به موقعیت ذخیره‌شده", cat: "حافظه", chip: false },
   { cmd: "listpos", args: "", desc: "لیست همه موقعیت‌های ذخیره‌شده", cat: "حافظه", chip: true },
   { cmd: "clearpos", args: "<slot>", desc: "پاک کردن یک اسلات", cat: "حافظه", chip: false },
+  { cmd: "savestate", args: "", desc: "ذخیره فوری وضعیت هوم و زاویه‌ها در حافظه برد (EEPROM)", cat: "حافظه", chip: true },
+  { cmd: "clearstate", args: "", desc: "پاک کردن حافظه هوم/موقعیت برد (برای هوم مجدد)", cat: "حافظه", chip: true },
   { cmd: "timer", args: "<ms> <axis>", desc: "با تأخیر مشخص، دستور حرکت محور را ثبت می‌کند", cat: "زمان‌بند", chip: false },
   { cmd: "timers", args: "", desc: "تعداد تایمرهای فعال", cat: "زمان‌بند", chip: true },
   { cmd: "cleartimers", args: "", desc: "پاک کردن همه تایمرها", cat: "زمان‌بند", chip: true },

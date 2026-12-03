@@ -123,7 +123,11 @@ float Gripper::baseSpeedForMove(float from, float to) {
 }
 
 void Gripper::begin() {
-    _current = clampDeg(GRIP_DEFAULT_DEG);
+    beginAt(GRIP_DEFAULT_DEG);
+}
+
+void Gripper::beginAt(float initialDegrees) {
+    _current = clampDeg(initialDegrees);
     _target = _current;
     _vel = 0.0f;
     _lastUpdate = millis();

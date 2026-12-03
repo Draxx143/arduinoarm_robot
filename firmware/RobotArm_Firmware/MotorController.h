@@ -51,7 +51,9 @@ public:
     void printHomingOrder() const;
     // تغییر ترتیب در زمان اجرا؛ order باید جایگشتی از 0..NUM_AXES-1 باشد
     bool setHomingOrder(const uint8_t* order, uint8_t count);
+    bool setHomingOrderSilent(const uint8_t* order, uint8_t count);
     const uint8_t* getHomingOrder() const { return _homingOrder; }
+    void syncAllHomed();
 
     // Single axis control
     void enableAxis(uint8_t axis);

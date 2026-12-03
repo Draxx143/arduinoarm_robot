@@ -12,7 +12,7 @@ const FW = {
   BAUD: 115200,
 
   /* v1.0.44: فریم‌ور با بافر سریال ۲۵۶ بایتی غیرمسدودساز، CRC-8، ACK و گاردهای ایمنی */
-  EXPECTED_FW: "1.0.45",
+  EXPECTED_FW: "1.0.46",
 
   /* CRC-8-ATM (poly=0x07, init=0x00) — دقیقاً هم‌ارز serialCrc8() در فریم‌ور */
   crc8(str) {
@@ -56,16 +56,20 @@ const FW = {
     return { framed: false, ok: true, cmd: s };
   },
 
+  cmpVersion(vA, vB) {
+    const parse = (v) => String(v || "").trim().replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+    const a = parse(vA), b = parse(vB);
+    for (let i = 0; i < 3; i++) {
+      if ((a[i] || 0) > (b[i] || 0)) return 1;
+      if ((a[i] || 0) < (b[i] || 0)) return -1;
+    }
+    return 0;
+  },
+
   /* true = نسخه‌ی گزارش‌شده‌ی برد >= EXPECTED_FW */
   versionOk(reported) {
     if (!reported) return false;
-    const parse = (v) => String(v).trim().replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
-    const a = parse(reported), b = parse(this.EXPECTED_FW);
-    for (let i = 0; i < 3; i++) {
-      if ((a[i] || 0) > (b[i] || 0)) return true;
-      if ((a[i] || 0) < (b[i] || 0)) return false;
-    }
-    return true;
+    return this.cmpVersion(reported, this.EXPECTED_FW) >= 0;
   },
 
   /* Homing order from Config.h -> {2,1,0,3,4} = Z,Y,X,A,B */
@@ -277,6 +281,8 @@ const Cmd = {
   wake: () => "wake",
   autoSleep: (on) => `autosleep ${on ? "on" : "off"}`,
   ack: (on) => (on === undefined ? "ack" : `ack ${on ? "on" : "off"}`),
+  saveState: () => "savestate",
+  clearState: () => "clearstate",
   trajLine: (deg5, ms) => `traj line ${deg5.map((d) => Fmt.num(d)).join(" ")} ${Math.max(50, Math.round(ms || 1000))}`,
 };
 
@@ -323,6 +329,9 @@ const Parse = {
   RX_ACK_MODE: /^>>\s*Ack mode\s+(ON|OFF)\b/i,
   RX_ACK_EXEC: /^>>\s*ACK:\s*(.+?)\s*-\s*executed$/,
   RX_CRC_ERR: /^!!\s*CRC_ERR\b/,
+  RX_NVM_RESTORED: /^>>\s*NVM:\s*restored\s*\(([^,]+),\s*homed=(\d+)\/(\d+)\)/i,
+  RX_NVM_SAVED: /^>>\s*NVM:\s*state saved/i,
+  RX_NVM_CLEARED: /^>>\s*NVM:\s*saved state cleared/i,
   /* v1.0.36: کانال همگام‌سازی اسلایدرها — بعد از هر دستور حرکتی/هوم و اتمام حرکت */
   RX_POS: /^>>\s*POS\s+(-?[\d.]+),(-?[\d.]+),(-?[\d.]+),(-?[\d.]+),(-?[\d.]+)$/,
   RX_GRIP: /^>>\s*GRIP\s+(-?[\d.]+)$/,   /* v1.0.42: gripper pos, glued to POS */
@@ -400,6 +409,11 @@ const Parse = {
     if ((m = t.match(this.RX_ACK_MODE))) return { type: "ackMode", on: m[1].toUpperCase() === "ON" };
     if ((m = t.match(this.RX_ACK_EXEC))) return { type: "ackExec", cmd: m[1].trim() };
     if (this.RX_CRC_ERR.test(t)) return { type: "crcError", msg: t };
+    if ((m = t.match(this.RX_NVM_RESTORED))) {
+      return { type: "nvmRestored", source: m[1].trim(), homed: +m[2], total: +m[3] };
+    }
+    if (this.RX_NVM_SAVED.test(t)) return { type: "nvmSaved" };
+    if (this.RX_NVM_CLEARED.test(t)) return { type: "nvmCleared" };
     if ((m = t.match(this.RX_IK))) {
       const angles = m[1].split(",").map((s) => parseFloat(s));
       return { type: "ikResult", angles };
@@ -453,10 +467,12 @@ const COMMAND_REF = [
   { cmd: "grip", args: "<deg>", desc: "Move the gripper to an angle in degrees (RC servo on pin 19)", cat: "Gripper" },
   { cmd: "open", args: "", desc: "Open the gripper (GRIP_OPEN_DEG)", cat: "Gripper" },
   { cmd: "close", args: "", desc: "Close the gripper (GRIP_CLOSE_DEG)", cat: "Gripper" },
-  { cmd: "savepos", args: "<slot>", desc: "Save current pose to slot 0-9", cat: "Memory" },
+  { cmd: "savepos", args: "<slot>", desc: "Save current pose to slot 0-9 (EEPROM persistent)", cat: "Memory" },
   { cmd: "loadpos", args: "<slot>", desc: "Recall and move to a saved pose", cat: "Memory" },
   { cmd: "listpos", args: "", desc: "List all saved positions", cat: "Memory" },
   { cmd: "clearpos", args: "<slot>", desc: "Erase one slot", cat: "Memory" },
+  { cmd: "savestate", args: "", desc: "Save current joint positions & homed state into board EEPROM", cat: "Memory" },
+  { cmd: "clearstate", args: "", desc: "Clear saved homed/position memory on board (requires re-homing)", cat: "Memory" },
   { cmd: "timer", args: "<ms> <axis>", desc: "Schedule a move for an axis", cat: "Scheduler" },
   { cmd: "timers", args: "", desc: "Count of active timers", cat: "Scheduler" },
   { cmd: "cleartimers", args: "", desc: "Clear all timers", cat: "Scheduler" },

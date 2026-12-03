@@ -239,10 +239,12 @@
     <section class="tab-panel" id="tab-memory">
       <div class="stack">
         <div class="card">
-          <h3>💾 حافظه موقعیت‌ها <span class="en">POSITION STORE — 10 SLOTS</span></h3>
+          <h3>💾 حافظه موقعیت‌ها <span class="en">POSITION STORE — 10 SLOTS + BOARD NVM</span></h3>
           <div class="row" style="margin-bottom:10px">
             <button class="btn cyan small" id="btnListPos">📋 بروزرسانی لیست (listpos)</button>
-            <span class="tiny">«ذخیره» موقعیت فعلی بازو را در اسلات نگه می‌دارد و «فراخوانی» بازو را به آن نقطه می‌برد.</span>
+            <button class="btn green small" id="btnSaveState" title="ذخیره فوری وضعیت هوم و زاویه مفاصل در حافظه برد">💾 ذخیره وضعیت برد (savestate)</button>
+            <button class="btn red small" id="btnClearState" title="پاک کردن حافظه هوم/موقعیت برد و الزام به هوم مجدد">⌫ پاکسازی حافظه برد (clearstate)</button>
+            <span class="tiny">«ذخیره» موقعیت فعلی بازو را در حافظه دائمی برد نگه می‌دارد (با قطع USB پاک نمی‌شود).</span>
           </div>
           <div class="slots" id="slotsGrid"></div>
         </div>
@@ -453,7 +455,7 @@
 
 <footer>
   کنترل‌پنل اختصاصی بازوی رباتیک ۵ محوره — ساخته‌شده برای فریم‌ور <span class="code">RobotArm_Firmware.ino</span>
- · کلید <kbd>Esc</kbd> توقف اضطراری · <kbd>Ctrl+K</kbd> کنسول · نسخه <b id="appVersion">1.0.45</b>
+ · کلید <kbd>Esc</kbd> توقف اضطراری · <kbd>Ctrl+K</kbd> کنسول · نسخه <b id="appVersion">1.0.46</b>
 </footer>
 
 <div id="toasts"></div>

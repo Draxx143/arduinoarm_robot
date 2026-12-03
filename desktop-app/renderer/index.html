@@ -223,11 +223,13 @@
     <section class="tab-panel" id="tab-memory">
       <div class="stack">
         <div class="card">
-          <h3>Position Store<span class="en">10 SLOTS — savepos / loadpos</span></h3>
+          <h3>Position Store<span class="en">10 SLOTS — savepos / loadpos + BOARD NVM</span></h3>
           <div class="card-body">
             <div class="row" style="margin-bottom:10px">
               <button class="btn small teal" id="btnListPos">≡ Refresh list (listpos)</button>
-              <span class="tiny">“Save” stores the current pose, “Load” moves the arm to it.</span>
+              <button class="btn small green" id="btnSaveState" title="Immediately save joint positions &amp; homed state into board EEPROM">💾 Save board state</button>
+              <button class="btn small red" id="btnClearState" title="Clear board EEPROM homed/position state (requires re-homing)">⌫ Clear board state</button>
+              <span class="tiny">“Save” stores the current pose, “Load” moves the arm to it (persisted on board across USB drops).</span>
             </div>
             <div class="slots" id="slotsGrid"></div>
           </div>

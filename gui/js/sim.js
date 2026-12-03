@@ -827,6 +827,26 @@ class SimFirmware {
       }
       return;
     }
+    if (lower === "savestate") {
+      this._savedNvm = {
+        pos: [...this.pos],
+        homed: [...this.homed],
+        grip: this.grip,
+        homingOrder: [...this.homingOrder],
+        profile: this.profile,
+        speedScale: this.speedScale,
+        autoSleep: this.autoSleep,
+      };
+      this.emit(">> NVM: state saved");
+      return;
+    }
+    if (lower === "clearstate") {
+      this._savedNvm = null;
+      this.homed = [false, false, false, false, false];
+      if (this.state === "READY") this.setState("INIT");
+      this.emit(">> NVM: saved state cleared - re-home required");
+      return;
+    }
 
     /* --- تایمر --- */
     if (lower.startsWith("timer ")) {
@@ -1037,7 +1057,7 @@ class SimFirmware {
     L.push("State: " + this._stateEn());
     if (this.demoRunning) L.push(`Demo: RUNNING (${this.demoStep + 1}/${FW.DEMO_MOVES.length})`);
     L.push("FW: v" + FW.EXPECTED_FW);
-    L.push("Caps: CRC8,ACK,POS,GRIP");
+    L.push("Caps: CRC8,ACK,POS,GRIP,NVM");
     L.push("Ack: " + (this.ackMode ? "ON" : "OFF"));
     L.push(`Profile: ${FW.PROFILES[this.profile].name}`);
     L.push(`Gripper: ${this.grip.toFixed(1)}° (target ${this.gripTarget.toFixed(1)}°), Attached=${this.gripOn ? "Y" : "N"}`);

@@ -11,6 +11,7 @@
 #include "Config.h"
 #include "MotorController.h"
 #include "Gripper.h"
+#include "StateStore.h"
 #include <cstdio>
 #include <cstring>
 #include <cmath>
@@ -19,6 +20,7 @@
 
 extern uint64_t sim_micros;
 extern Gripper gripper;
+extern StateStore stateStore;
 void setup();
 void loop();
 
@@ -106,7 +108,7 @@ static std::string feedAndRun(const char* data, size_t len, int ticks = 200) {
 }
 
 int main() {
-    fprintf(stderr, "=== Firmware v1.0.44 Serial Noise, CRC-8, ACK, Sleep & Safety Tests ===\n");
+    fprintf(stderr, "=== Firmware v1.0.46 Serial Noise, CRC-8, ACK, NVM Persistence & Safety Tests ===\n");
 
     std::string bootOut;
     {
@@ -114,10 +116,10 @@ int main() {
         setup();
         bootOut = cap.finish();
     }
-    check(bootOut.find("AXIS-5 Firmware v1.0.45") != std::string::npos,
-          "Boot banner reports v1.0.45");
-    check(bootOut.find("Caps: CRC8,ACK,POS,GRIP") != std::string::npos,
-          "Boot banner advertises Caps: CRC8,ACK,POS,GRIP");
+    check(bootOut.find("AXIS-5 Firmware v1.0.46") != std::string::npos,
+          "Boot banner reports v1.0.46");
+    check(bootOut.find("Caps: CRC8,ACK,POS,GRIP,NVM") != std::string::npos,
+          "Boot banner advertises Caps: CRC8,ACK,POS,GRIP,NVM");
 
     // 1. Clipped reconnect poll fragments ("os\n", "tatus\n") must be silently ignored
     {
@@ -237,6 +239,152 @@ int main() {
         }
         check(allEnabled && gripper.isAttached(),
               "'wake' re-enables all stepper drivers and re-attaches gripper servo");
+    }
+
+    // 9. Board-side NVM persistence across warm DTR reset (mid-motion exact step retention!)
+    {
+        for (int i = 0; i < NUM_AXES; i++) {
+            globalController->getAxis(i)->restoreState(0, true);
+        }
+        globalController->syncAllHomed();
+        feedAndRun("moveall 25 30 20 -15 40\ngrip 95\nprofile fast\n", 45, 50000);
+        feedAndRun("savepos 3\nsavestate\n", 20, 4000);
+        // Settle + drain non-blocking EEPROM commit
+        for (int k = 0; k < 120; k++) {
+            loop();
+            tickSim(200); // 10 ms per iteration
+        }
+        check(stateStore.commitSequence() >= 1 && !stateStore.isWriting(),
+              "StateStore commits homed pose to EEPROM non-blockingly after settle");
+
+        // Start a new move and interrupt it mid-flight with a USB DTR reset (setup())
+        feedAndRun("deg 1 -35\n", 10, 800); // ~40 ms into motion
+        loop(); // refreshes 10ms live .noinit RAM vault
+        long midSteps[NUM_AXES];
+        for (int i = 0; i < NUM_AXES; i++) {
+            midSteps[i] = globalController->getAxis(i)->getCurrentPosition();
+        }
+        std::string warmBoot;
+        {
+            CaptureStdout cap;
+            setup(); // Simulates USB unplug/replug DTR reset while 12V/SRAM stayed alive
+            warmBoot = cap.finish();
+        }
+        bool exactMatch = true;
+        for (int i = 0; i < NUM_AXES; i++) {
+            if (globalController->getAxis(i)->getCurrentPosition() != midSteps[i] ||
+                !globalController->getAxis(i)->isHomed() ||
+                !globalController->getAxis(i)->isEnabled()) {
+                exactMatch = false;
+            }
+        }
+        check(warmBoot.find(">> NVM: restored (RAM, homed=5/5)") != std::string::npos &&
+              warmBoot.find(">> System ready!") != std::string::npos &&
+              globalController->allHomed() && exactMatch,
+              "Warm USB DTR reset restores homed=5/5 & exact mid-motion step counts from .noinit RAM without re-homing");
+
+        // Verify commands that require allHomed() ('demo') execute immediately without re-homing!
+        std::string demoOut = feedAndRun("demo\nstopdemo\n", 14, 1000);
+        check(demoOut.find(">> Starting demo") != std::string::npos &&
+              demoOut.find("Not all axes are homed") == std::string::npos,
+              "After USB reconnect, 'demo' works immediately without re-homing");
+    }
+
+    // 10. Cold power-loss USB disconnect (.noinit SRAM wiped -> EEPROM journal + savepos restore)
+    {
+        feedAndRun("moveall -20 45 15 30 -25\ngrip 120\n", 34, 60000);
+        // Advance >350ms idle settle + drain byte-by-byte EEPROM state machine
+        for (int k = 0; k < 150; k++) {
+            loop();
+            tickSim(200); // 10 ms per step
+        }
+        long savedSteps[NUM_AXES];
+        for (int i = 0; i < NUM_AXES; i++) {
+            savedSteps[i] = globalController->getAxis(i)->getCurrentPosition();
+        }
+
+        // Wipe .noinit SRAM completely to simulate full power loss!
+        sim_nvm_corrupt_ram();
+        std::string coldBoot;
+        {
+            CaptureStdout cap;
+            setup();
+            coldBoot = cap.finish();
+        }
+        bool eepMatch = true;
+        for (int i = 0; i < NUM_AXES; i++) {
+            if (globalController->getAxis(i)->getCurrentPosition() != savedSteps[i] ||
+                !globalController->getAxis(i)->isHomed()) {
+                eepMatch = false;
+            }
+        }
+        check(coldBoot.find(">> NVM: restored (EEPROM, homed=5/5)") != std::string::npos &&
+              eepMatch && std::fabs(gripper.getCurrentDegrees() - 120.0f) < 0.2f,
+              "Cold power-loss reset restores exact 5-axis steps, homed=5/5, and gripper=120° from EEPROM");
+
+        std::string profOut = feedAndRun("profile\n", 8, 200);
+        check(profOut.find("FAST") != std::string::npos,
+              "Cold power-loss reset restores speed profile (FAST) from EEPROM");
+
+        std::string loadOut = feedAndRun("loadpos 3\n", 10, 60000);
+        for (int k = 0; k < 150; k++) {
+            loop();
+            tickSim(200);
+        }
+        check(loadOut.find(">> Loaded position from slot 3") != std::string::npos &&
+              std::fabs(axisDeg(0) - 25.0f) < 0.3f &&
+              std::fabs(axisDeg(4) - 40.0f) < 0.3f,
+              "PositionStore ('savepos 3' / 'loadpos 3') persists across full power loss in EEPROM");
+    }
+
+    // 11. Torn-write immunity: corrupting newest EEPROM slot falls back to previous valid slot
+    {
+        feedAndRun("deg 1 50\n", 9, 50000);
+        for (int k = 0; k < 150; k++) {
+            loop();
+            tickSim(200);
+        }
+        uint32_t newestSeq = stateStore.commitSequence();
+        uint8_t newestSlot = sim_nvm_last_slot();
+        check(newestSeq >= 2, "Wear-leveled ring journal advanced sequence across multiple saves");
+
+        // Corrupt a payload byte inside newestSlot to simulate power cut mid-EEPROM-write
+        uint16_t corruptAddr = (uint16_t)(NVM_STATE_BASE_ADDR + (uint16_t)newestSlot * sizeof(PersistentArmRecord) + 12);
+        sim_eeprom[corruptAddr] ^= 0xFF;
+        sim_nvm_corrupt_ram();
+
+        std::string fallbackBoot;
+        {
+            CaptureStdout cap;
+            setup();
+            fallbackBoot = cap.finish();
+        }
+        bool ok11 = fallbackBoot.find(">> NVM: restored (EEPROM, homed=5/5)") != std::string::npos &&
+                    stateStore.commitSequence() == newestSeq - 1 &&
+                    std::fabs(axisDeg(0) - 25.0f) < 0.3f;
+        if (!ok11) {
+            fprintf(stderr, "    [diag11] newestSeq=%u gotSeq=%u deg0=%.2f slot=%u\n",
+                    (unsigned)newestSeq, (unsigned)stateStore.commitSequence(), axisDeg(0), (unsigned)newestSlot);
+        }
+        check(ok11,
+              "Torn EEPROM write is rejected by CRC-16 and seamlessly falls back to previous valid ring slot");
+    }
+
+    // 12. 'clearstate' wipes both .noinit RAM and EEPROM so next boot requires homing
+    {
+        std::string clrOut = feedAndRun("clearstate\n", 11, 400);
+        check(clrOut.find(">> NVM: saved state cleared") != std::string::npos &&
+              !globalController->allHomed(),
+              "'clearstate' clears homed flags and invalidates NVM storage");
+        std::string freshBoot;
+        {
+            CaptureStdout cap;
+            setup();
+            freshBoot = cap.finish();
+        }
+        check(freshBoot.find(">> NVM: restored") == std::string::npos &&
+              !globalController->allHomed(),
+              "Boot after 'clearstate' starts unhomed (INIT) as expected");
     }
 
     fprintf(stderr, "\n#  نتیجه: %d PASS / %d FAIL\n", g_pass, g_fail);

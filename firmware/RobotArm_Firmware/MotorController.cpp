@@ -348,6 +348,26 @@ bool MotorController::setHomingOrder(const uint8_t* order, uint8_t count) {
     return true;
 }
 
+bool MotorController::setHomingOrderSilent(const uint8_t* order, uint8_t count) {
+    if (_homingInProgress || order == nullptr || count != NUM_AXES) return false;
+    bool seen[NUM_AXES];
+    for (int i = 0; i < NUM_AXES; i++) seen[i] = false;
+    for (int i = 0; i < NUM_AXES; i++) {
+        if (order[i] >= NUM_AXES || seen[order[i]]) return false;
+        seen[order[i]] = true;
+    }
+    for (int i = 0; i < NUM_AXES; i++) _homingOrder[i] = order[i];
+    return true;
+}
+
+void MotorController::syncAllHomed() {
+    bool all = true;
+    for (int i = 0; i < NUM_AXES; i++) {
+        if (!_axes[i] || !_axes[i]->isHomed()) { all = false; break; }
+    }
+    _allHomed = all;
+}
+
 void MotorController::printHomingFailure(uint8_t axis) const {
     Serial.print(F("!! Joint "));
     Serial.print(axis + 1);

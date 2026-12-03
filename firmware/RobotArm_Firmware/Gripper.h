@@ -24,6 +24,7 @@ public:
     Gripper();
 
     void  begin();               // راه‌اندازی + رفتن به GRIP_DEFAULT_DEG
+    void  beginAt(float initialDegrees); // راه‌اندازی روی زاویه‌ی بازیابی‌شده از حافظه‌ی برد
     void  update();              // جلو بردن حرکت به‌سمت هدف (هر loop یک بار)
 
     void  moveTo(float degrees); // هدف تازه (کلمپ به بازه‌ی مجاز؛ وقتی

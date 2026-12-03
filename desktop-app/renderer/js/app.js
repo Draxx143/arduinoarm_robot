@@ -790,6 +790,8 @@ function rxLine(line) {
         hint.innerHTML = "<b>Board rebooted on connect</b> (normal for Mega/CH340) — axes are disabled &amp; not homed, so moves are ignored. Press <b>⌂ Home All</b> on the Motion tab, then move.";
       } else if (noneEnabled) {
         hint.innerHTML = "Axes are <b>disabled</b> — press <b>Enable</b> (chip or Motion tab) before moving.";
+      } else if (/Board rebooted on connect|Axes are <b>disabled<\/b>/i.test(hint.innerHTML || "")) {
+        hint.innerHTML = "";
       }
     }, 60);
   }
@@ -919,6 +921,27 @@ function rxLine(line) {
         toast("Serial noise detected (CRC_ERR)", "warn");
       }
       break;
+    case "nvmRestored":
+      S._nvmRestored = { source: ev.source, homed: ev.homed, total: ev.total, at: Date.now() };
+      if (ev.total > 0 && ev.homed === ev.total) {
+        S.axes.forEach((ax, i) => { ax.homed = true; ax.enabled = true; renderAxisCard(i); });
+        setStateUI("READY");
+        toast(`✓ Board restored homed state & pose (${ev.source}) — no re-homing needed`, "ok", 4500);
+      } else if (ev.homed > 0) {
+        toast(`Board restored partial state (${ev.source}, ${ev.homed}/${ev.total} homed)`, "info", 4000);
+      }
+      break;
+    case "nvmSaved":
+      addFeed("rx-ok", "💾 Board state saved");
+      toast("Board state saved to EEPROM ✓", "ok");
+      break;
+    case "nvmCleared":
+      S._nvmRestored = null;
+      S.axes.forEach((ax, i) => { ax.homed = false; renderAxisCard(i); });
+      if (S.state === "READY") setStateUI("INIT");
+      addFeed("warn", "⌫ Board saved state cleared");
+      toast("Saved board state cleared — please Home All before moving", "warn", 4500);
+      break;
     case "axisHomed":
       toast("✓ Axis homed", "ok");
       break;
@@ -926,13 +949,14 @@ function rxLine(line) {
       S.fwVersion = ev.version;
       S.legacyFw = !FW.versionOk(ev.version);
       enablePosPollIfNeeded();
-      if (S.legacyFw && !S._speedBoostedLegacy && S.mode === "serial") {
+      if (FW.cmpVersion(ev.version, "1.0.45") < 0 && !S._speedBoostedLegacy && S.mode === "serial") {
         S._speedBoostedLegacy = true;
         send("speed 150", { auto: true });
       }
       if (S.legacyFw && !S._fwWarned) {
         S._fwWarned = true;
-        toast(`Board firmware is v${ev.version} — v${FW.EXPECTED_FW}+ recommended (legacy compatibility mode + 150% speed active).`, "warn", 7000);
+        const boostNote = FW.cmpVersion(ev.version, "1.0.45") < 0 ? " + 150% speed" : "";
+        toast(`Board firmware is v${ev.version} — v${FW.EXPECTED_FW}+ recommended (legacy compatibility mode${boostNote} active).`, "warn", 7000);
       }
       break;
     case "rangeError":
@@ -997,6 +1021,7 @@ function setMode(mode) {
     S._fwWarned = false;
     S._speedBoostedLegacy = false;
     S._lastBoardEcho = null;
+    S._nvmRestored = null;
   }
   renderConnCard();
   const led = $("led");
@@ -1302,15 +1327,21 @@ function bindLinkEvents(link) {
     addConsole("sys", `[SYS] linked @ ${baud} — waiting for board…`);
     addFeed("rx-ok", "Linked @" + baud);
     toast("Connected to the Arduino ✓", "ok");
-    setStateUI("INIT");
+    const restoredAllHomed = Boolean(S._nvmRestored && S._nvmRestored.total > 0 && S._nvmRestored.homed === S._nvmRestored.total);
+    setStateUI(restoredAllHomed ? "READY" : "INIT");
     try { Store.set("last_port", link.transport === "system" ? link.activeLabel : portKeyFromInfo(link.activeInfo || {})); } catch (e) {}
     setAckUI(false); /* the board rebooted on connect — ack mode is back to its default (off) */
     S.inStatus = false; S._pollBlock = false; S._blockLines = 0; S._statusFromPoll = false;
     S._userClosed = false;
     S._connAt = Date.now(); S._rxWarned = false; S._rxStage = 0;
     S._holdersChecked = false; S._sweepTried = false;
-    S._sawBoardText = false; S._baudWarned = false; S._correcting = false;
+    if (!S.fwVersion && !S._nvmRestored) S._sawBoardText = false;
+    S._baudWarned = false; S._correcting = false;
     S._eioExplained = false;
+    if (S.fwVersion && FW.cmpVersion(S.fwVersion, "1.0.45") < 0 && !S._speedBoostedLegacy) {
+      S._speedBoostedLegacy = true;
+      setTimeout(() => { if (S.mode === "serial") send("speed 150", { auto: true }); }, 400);
+    }
     renderConnCard();
     setTimeout(() => { if (S.mode === "serial") send(Cmd.status(), { auto: true }); }, 600);
     /* second hello after the bootloader window: boards that reboot on open
@@ -2198,6 +2229,8 @@ function buildChips() {
     { cmd: "play", cls: "" },
     { cmd: "play stop", cls: "" },
     { cmd: "listpos", cls: "" },
+    { cmd: "savestate", cls: "" },
+    { cmd: "clearstate", cls: "" },
     { cmd: "timers", cls: "" },
     { cmd: "cleartimers", cls: "" },
     { cmd: "profile slow", cls: "warn" },
@@ -2546,6 +2579,8 @@ function bindActions() {
    * to anything, so clicking them did nothing at all.
    * ============================================================ */
   bindClick("btnListPos", () => send(Cmd.listPos()));
+  bindClick("btnSaveState", () => send(Cmd.saveState()));
+  bindClick("btnClearState", () => send(Cmd.clearState()));
 
   /* --- Program sequencer --- */
   bindClick("btnSeqAdd", () => addCurrentPoseToSeq());

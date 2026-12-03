@@ -12,10 +12,12 @@ public:
     void setAutoSleepTimeout(unsigned long timeoutMs);
     void enableAutoSleep();
     void disableAutoSleep();
+    void restoreAutoSleep(bool enabled) { _autoSleepEnabled = enabled; _lastActivityTime = millis(); }
     void update(bool isMoving);
     void sleep();
     void wake();
     bool isSleeping();
+    bool isAutoSleepEnabled() const { return _autoSleepEnabled; }
     void setCallbacks(void (*onSleep)(), void (*onWake)());
     
 private:

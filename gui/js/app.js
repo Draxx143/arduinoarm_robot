@@ -299,7 +299,7 @@ function send(text, opts = {}) {
 
 /* نشانه‌های قطعیِ خودِ فریم‌ور. با baudِ غلط هم بایت می‌آید — ولی بی‌معنی؛
    پس «RX > 0» به‌تنهایی دلیلِ سالم بودنِ اتصال نیست. */
-const BOARD_MARKERS = /AXIS-5 Firmware|System Status|>>\s*POS|State:|Homed:|Unknown command|System initialized/i;
+const BOARD_MARKERS = /AXIS-5 Firmware|System Status|>>\s*POS|>>\s*NVM:|State:|Homed:|Unknown command|System initialized/i;
 
 function rxLine(line, fromSim = false) {
   const trimmed = line.trim();
@@ -502,6 +502,27 @@ function rxLine(line, fromSim = false) {
         toast("نویز سریال (CRC_ERR)", "warn");
       }
       break;
+    case "nvmRestored":
+      S._nvmRestored = { source: ev.source, homed: ev.homed, total: ev.total, at: Date.now() };
+      if (ev.total > 0 && ev.homed === ev.total) {
+        S.axes.forEach((ax, i) => { ax.homed = true; ax.enabled = true; renderAxisCard(i); });
+        setStateUI("READY");
+        toast(`✅ وضعیت هوم و موقعیت بازو از حافظه برد (${ev.source}) بازیابی شد — نیازی به هوم مجدد نیست`, "ok", 4500);
+      } else if (ev.homed > 0) {
+        toast(`بخشی از وضعیت از حافظه برد بازیابی شد (${ev.source}: ${ev.homed}/${ev.total})`, "info", 4000);
+      }
+      break;
+    case "nvmSaved":
+      addFeed("rx-ok", "💾 وضعیت برد در حافظه ذخیره شد");
+      toast("وضعیت مفاصل و هوم در حافظه برد ذخیره شد ✓", "ok");
+      break;
+    case "nvmCleared":
+      S._nvmRestored = null;
+      S.axes.forEach((ax, i) => { ax.homed = false; renderAxisCard(i); });
+      if (S.state === "READY") setStateUI("INIT");
+      addFeed("warn", "⌫ حافظه وضعیت برد پاک شد");
+      toast("حافظه وضعیت برد پاک شد — پیش از حرکت دوباره هوم کن", "warn", 4500);
+      break;
     case "axisHomed":
       toast("✅ محور هوم شد", "ok");
       break;
@@ -509,15 +530,16 @@ function rxLine(line, fromSim = false) {
       S.fwVersion = ev.version;
       S.legacyFw = !FW.versionOk(ev.version);
       enablePosPollIfNeeded();
-      if (S.legacyFw && !S._speedBoostedLegacy && S.mode === "serial") {
+      if (FW.cmpVersion(ev.version, "1.0.45") < 0 && !S._speedBoostedLegacy && S.mode === "serial") {
         S._speedBoostedLegacy = true;
         send("speed 150", { auto: true });
       }
       if (S.legacyFw && !S._fwWarned) {
         S._fwWarned = true;
-        toast(`فریم‌ور برد v${ev.version} است — v${FW.EXPECTED_FW}+ توصیه می‌شود (حالت سازگاری + سرعت ۱۵۰٪ فعال شد).`, "warn", 7000);
+        const boostNote = FW.cmpVersion(ev.version, "1.0.45") < 0 ? " + سرعت ۱۵۰٪" : "";
+        toast(`فریم‌ور برد v${ev.version} است — v${FW.EXPECTED_FW}+ توصیه می‌شود (حالت سازگاری${boostNote} فعال شد).`, "warn", 7000);
         const h = $("portHint");
-        if (h) h.innerHTML = `<b style="color:#ff9b9e">⚠ فریم‌ور برد قدیمی است (v${ev.version})</b> — برای CRC ضدنویز، ACK سخت‌افزاری و سرعت پیش‌فرض جدید، فریم‌ور v${FW.EXPECTED_FW} را از <b>firmware/RobotArm_Firmware/</b> روی Mega فلش کن.`;
+        if (h) h.innerHTML = `<b style="color:#ff9b9e">⚠ فریم‌ور برد قدیمی است (v${ev.version})</b> — برای حفظ موقعیت بعد از قطع USB، CRC ضدنویز و سرعت پیش‌فرض جدید، فریم‌ور v${FW.EXPECTED_FW} را از <b>firmware/RobotArm_Firmware/</b> روی Mega فلش کن.`;
       }
       break;
     case "rangeError":
@@ -715,6 +737,7 @@ function setMode(mode) {
     S._fwWarned = false;
     S._speedBoostedLegacy = false;
     S._lastBoardEcho = null;
+    S._nvmRestored = null;
   }
   renderConnCard();
   const led = $("led");
@@ -790,8 +813,15 @@ S.serial.onConnect = (baud) => {
   addConsole("sys", `[SYS] پورت باز شد @ ${baud} — برد ریست شد و در حالِ بالا آمدن است…`);
   addFeed("rx-ok", "🔗 پورت باز شد @" + baud);
   toast("پورت باز شد — منتظرِ پاسخِ برد…", "ok");
-  setStateUI("INIT");
-  S._connAt = Date.now(); S._rxWarned = false; S._sawBoardText = false; S._diagDone = false;
+  const restoredAllHomed = Boolean(S._nvmRestored && S._nvmRestored.total > 0 && S._nvmRestored.homed === S._nvmRestored.total);
+  setStateUI(restoredAllHomed ? "READY" : "INIT");
+  S._connAt = Date.now(); S._rxWarned = false;
+  if (!S.fwVersion && !S._nvmRestored) S._sawBoardText = false;
+  S._diagDone = false;
+  if (S.fwVersion && FW.cmpVersion(S.fwVersion, "1.0.45") < 0 && !S._speedBoostedLegacy) {
+    S._speedBoostedLegacy = true;
+    setTimeout(() => { if (S.mode === "serial") send("speed 150", { auto: true }); }, 400);
+  }
   try {
     const info = S.serial.port && S.serial.port.getInfo ? S.serial.port.getInfo() : {};
     Store.set("last_port", hex4(info.usbVendorId) + ":" + hex4(info.usbProductId));
@@ -1531,6 +1561,8 @@ function buildChips() {
     { cmd: "play", cls: "" },
     { cmd: "play stop", cls: "" },
     { cmd: "listpos", cls: "" },
+    { cmd: "savestate", cls: "" },
+    { cmd: "clearstate", cls: "" },
     { cmd: "timers", cls: "" },
     { cmd: "cleartimers", cls: "" },
     { cmd: "profile slow", cls: "warn" },
@@ -1751,6 +1783,8 @@ function bindActions() {
 
   /* حافظه */
   $("btnListPos").onclick = () => send(Cmd.listPos());
+  bindClick("btnSaveState", () => send(Cmd.saveState()));
+  bindClick("btnClearState", () => send(Cmd.clearState()));
   $("btnTeachStart").onclick = () => { S.teachLocal = []; renderTeachTimeline(); send(Cmd.teachStart()); toast("ضبط شروع شد — با اسلایدرها حرکت بده و «ثبت استپ» بزن", "info"); };
   $("btnTeachStep").onclick = () => send(Cmd.teachStep());
   $("btnTeachStop").onclick = () => send(Cmd.teachStop());

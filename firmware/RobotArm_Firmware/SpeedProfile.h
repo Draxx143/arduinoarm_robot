@@ -23,6 +23,7 @@ public:
     void attach(MotorController* controller);
 
     void setProfile(SpeedProfile profile);
+    void restoreProfile(SpeedProfile profile, float mult);
     SpeedProfile getProfile();
 
     // پروفایل دلخواه: ضریب سرعت و شتاب

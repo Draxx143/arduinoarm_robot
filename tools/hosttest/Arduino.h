@@ -250,4 +250,15 @@ void host_feed(const char* line);
 // تزریق بایت‌های خام (شامل نویز، فریم نصفه یا CRC) برای تست مقاومت سریال
 void host_feed_raw(const char* bytes, size_t len);
 
+// =====================================================================
+//  EEPROM مجازی ۴ کیلوبایتی (مشابه ATmega2560 — مقدار اولیه‌ی پاک‌شده = 0xFF)
+// =====================================================================
+#define SIM_EEPROM_SIZE 4096
+extern uint8_t sim_eeprom[SIM_EEPROM_SIZE];
+extern uint32_t sim_eeprom_writes;
+uint8_t sim_eeprom_read_byte(uint16_t addr);
+void    sim_eeprom_update_byte(uint16_t addr, uint8_t val);
+bool    sim_eeprom_is_ready();
+void    sim_eeprom_reset();
+
 #endif // ARDUINO_HOST_STUB_H

@@ -103,9 +103,16 @@ async function testSimAndProtocol(label, fwFile, simFile) {
   ok(framed.startsWith("$deg 1 45*") && unframed.framed && unframed.ok && unframed.cmd === "deg 1 45",
      `${label}: frameCmd/unframeCmd round-trip (${framed})`);
   ok(FW.unframeCmd("$deg 1 45*00").ok === false, `${label}: tampered CRC rejected`);
-  const capsEv = Parse.line("Caps: CRC8,ACK,POS,GRIP");
-  ok(capsEv && capsEv.type === "caps" && capsEv.caps.includes("CRC8") && capsEv.caps.includes("ACK"),
-     `${label}: Parse.line parses Caps: header`);
+  const capsEv = Parse.line("Caps: CRC8,ACK,POS,GRIP,NVM");
+  ok(capsEv && capsEv.type === "caps" && capsEv.caps.includes("CRC8") &&
+     capsEv.caps.includes("ACK") && capsEv.caps.includes("NVM"),
+     `${label}: Parse.line parses Caps: header including NVM`);
+  const nvmEv = Parse.line(">> NVM: restored (EEPROM, homed=5/5)");
+  ok(nvmEv && nvmEv.type === "nvmRestored" && nvmEv.source === "EEPROM" && nvmEv.homed === 5 && nvmEv.total === 5,
+     `${label}: Parse.line parses >> NVM: restored (...)`);
+  ok(Parse.line(">> NVM: state saved")?.type === "nvmSaved" &&
+     Parse.line(">> NVM: saved state cleared - re-home required")?.type === "nvmCleared",
+     `${label}: Parse.line parses nvmSaved and nvmCleared`);
 
   /* 1b. +50% joint speed, acceleration & homing speed across all 5 axes */
   const maxSpeeds = FW.AXES.map((a) => a.maxSpeed).join(",");
@@ -234,7 +241,14 @@ async function testDomScenarios(JSDOM, VirtualConsole, port) {
           start(c) {
             ctrl = c;
             setTimeout(() => {
-              c.enqueue(new TextEncoder().encode("AXIS-5 Firmware v1.0.45\nCaps: CRC8,ACK,POS,GRIP\n"));
+              c.enqueue(new TextEncoder().encode(
+                "AXIS-5 Firmware v1.0.46\n" +
+                "Caps: CRC8,ACK,POS,GRIP,NVM\n" +
+                ">> NVM: restored (EEPROM, homed=5/5)\n" +
+                ">> POS 25.0,30.0,20.0,-15.0,40.0\n" +
+                ">> GRIP 95.0\n" +
+                ">> System ready!\n"
+              ));
             }, 20);
           },
         }),
@@ -284,12 +298,16 @@ async function testDomScenarios(JSDOM, VirtualConsole, port) {
     await sleep(80);
     ok(w.eval("S.ackOn === false && S.sim.ackMode === false"), "Web GUI: btnAck disables ACK mode cleanly");
 
-    /* Connect Web Serial v1.0.45 -> verify Caps enables CRC8 framing, then unplug cleanly */
+    /* Connect Web Serial v1.0.46 -> verify Caps + NVM restore keeps READY + pose without re-homing */
     w.eval("stopSim()");
     await w.eval("toggleSerial()");
     await sleep(250);
     ok(w.eval("S.mode === 'serial' && S.crcCapable === true"),
        "Web GUI: Caps header enables automatic CRC-8 command framing");
+    ok(w.eval("S.state === 'READY' && S.axes.every((a) => a.homed === true)"),
+       "Web GUI: board NVM restore during boot keeps UI in READY with all 5 axes homed (no re-homing needed)");
+    ok(w.eval("Math.abs(S.axes[0].deg - 25) < 0.2 && Math.abs(S.axes[4].deg - 40) < 0.2 && Math.abs(S.gripDeg - 95) < 0.2"),
+       "Web GUI: boot POS + GRIP restore syncs joint & gripper sliders immediately on reconnect");
     written.length = 0;
     w.eval("send('deg 1 15')");
     await sleep(60);
@@ -322,7 +340,7 @@ async function testDomScenarios(JSDOM, VirtualConsole, port) {
     const { dom } = await openPage("desktop-app/renderer/index.html", (w) => {
       w.electronAPI = {
         isElectron: true,
-        appVersion: "1.0.61",
+        appVersion: "1.0.62",
         serialDriverAvailable: async () => false,
         serialStats: async () => ({ mainRx: 120, kind: "py" }),
         portHolders: async () => ({ pids: [], procs: [] }),

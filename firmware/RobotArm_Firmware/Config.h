@@ -16,7 +16,7 @@
 // پس EXPECTED_FW در gui/js/firmware.js و desktop-app/renderer/js/core.js باید
 // دقیقاً همین باشد — وگرنه GUI بی‌دلیل هشدار «فریم‌ور قدیمی» می‌دهد.
 // تستِ مرحله‌ی ۵ در tools/hosttest/run_tests.sh همین تطابق را چک می‌کند.
-#define FIRMWARE_VERSION "1.0.45"
+#define FIRMWARE_VERSION "1.0.46"
 
 // ظرفیت بافر حلقه‌ای دریافت سریال (در کنار بافر ۶۴ بایتی خود AVR)
 // تا موقع چاپ بلوک‌های بلند (status / speeds / help) هیچ بایتی از دست نرود
@@ -24,6 +24,14 @@
 #define SERIAL_RX_FIFO_SIZE  256
 #define SERIAL_LINE_MAX      128
 #define SERIAL_STALE_MS      500UL
+
+// حافظه‌ی ماندگار برد (.noinit SRAM + EEPROM با پخش استهلاک ۱۶ خانه‌ای)
+// تا با قطع/وصل ناگهانی کابل USB یا ریست برد، وضعیت هوم، موقعیت مفصل‌ها،
+// زاویه‌ی پنجه و اسلات‌های savepos داخل خودِ برد حفظ شوند.
+#define NVM_STATE_BASE_ADDR  0x0000
+#define NVM_STATE_SLOTS      16
+#define NVM_POS_BASE_ADDR    0x0300
+#define NVM_SETTLE_SAVE_MS   250UL
 
 // ============================================
 // موتور حرکت (Motion Engine)

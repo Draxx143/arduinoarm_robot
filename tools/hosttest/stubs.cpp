@@ -128,3 +128,45 @@ String HostSerial::readStringUntil(char term) {
     }
     return String(s.c_str());
 }
+
+// ---- EEPROM مجازی ۴ کیلوبایتی ----
+namespace {
+struct SimEepromInit {
+    uint8_t data[SIM_EEPROM_SIZE];
+    SimEepromInit() { std::memset(data, 0xFF, sizeof(data)); }
+} g_eeprom_init;
+}
+
+uint8_t  sim_eeprom[SIM_EEPROM_SIZE];
+uint32_t sim_eeprom_writes = 0;
+static bool g_sim_eeprom_inited = false;
+
+static void ensure_sim_eeprom() {
+    if (!g_sim_eeprom_inited) {
+        std::memset(sim_eeprom, 0xFF, sizeof(sim_eeprom));
+        g_sim_eeprom_inited = true;
+    }
+}
+
+uint8_t sim_eeprom_read_byte(uint16_t addr) {
+    ensure_sim_eeprom();
+    return (addr < SIM_EEPROM_SIZE) ? sim_eeprom[addr] : 0xFF;
+}
+
+void sim_eeprom_update_byte(uint16_t addr, uint8_t val) {
+    ensure_sim_eeprom();
+    if (addr < SIM_EEPROM_SIZE && sim_eeprom[addr] != val) {
+        sim_eeprom[addr] = val;
+        sim_eeprom_writes++;
+    }
+}
+
+bool sim_eeprom_is_ready() {
+    return true;
+}
+
+void sim_eeprom_reset() {
+    std::memset(sim_eeprom, 0xFF, sizeof(sim_eeprom));
+    g_sim_eeprom_inited = true;
+    sim_eeprom_writes = 0;
+}

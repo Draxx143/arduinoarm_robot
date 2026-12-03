@@ -33,10 +33,12 @@
 #include "IK.h"
 #include "EnergyManager.h"
 #include "Gripper.h"
+#include "StateStore.h"
 
 // Global objects
-MotorController* motorController;
+MotorController* motorController = nullptr;
 PositionStore positionStore;
+StateStore stateStore;
 TimerManager timerManager;
 TeachMode teachMode;
 Logger logger;
@@ -121,7 +123,10 @@ void timerFireCallback(uint8_t axis, int32_t target) {
 
 // Callback برای EnergyManager — خاموش/روشن واقعی استپرها و سروو در خواب
 void onSystemSleep() {
-    if (motorController) motorController->disableAllMotors();
+    if (motorController) {
+        stateStore.saveNow(motorController, &gripper, &speedProfile, &energyManager, ackMode);
+        motorController->disableAllMotors();
+    }
     gripper.detach();
 }
 
@@ -140,10 +145,27 @@ bool allAxesHomed() {
 void setup() {
     Serial.begin(115200);
     delay(500);
+
+    // پاک‌سازی ایمن وضعیت‌های موقت در صورت ریست نرم‌افزاری / اجرای مجدد در تست
+    serialRxHead = 0;
+    serialRxTail = 0;
+    serialLineLen = 0;
+    serialLineNoise = false;
+    serialLineOverflow = false;
+    serialLineFramed = false;
+    demoRunning = false;
+    ackMode = false;
+    trajectory.stop();
+    timerManager.clear();
+    if (motorController) {
+        delete motorController;
+        motorController = nullptr;
+    }
+
     Serial.println(F("======================================"));
     Serial.println(F("5 DOF Robot Arm - TEST MODE (No ROS)"));
     Serial.println(F("AXIS-5 Firmware v" FIRMWARE_VERSION));
-    Serial.println(F("Caps: CRC8,ACK,POS,GRIP"));
+    Serial.println(F("Caps: CRC8,ACK,POS,GRIP,NVM"));
     Serial.println(F("======================================"));
 
     pinMode(STATUS_LED_PIN, OUTPUT);
@@ -169,8 +191,19 @@ void setup() {
 
     positionStore.begin();
 
-    // پنجه: اتصال سروو و رفتن به زاویه‌ی پیش‌فرض Config.h
-    gripper.begin();
+    // بازیابی وضعیت هوم، موقعیت مفصل‌ها و زاویه‌ی پنجه از حافظه‌ی برد (.noinit SRAM یا EEPROM)
+    float restoredGripDeg = (float)GRIP_DEFAULT_DEG;
+    uint8_t restoredHomedCount = 0;
+    NvmRestoreSource nvmSrc = stateStore.restore(
+        motorController, &speedProfile, &energyManager,
+        &ackMode, &restoredGripDeg, &restoredHomedCount
+    );
+
+    if (nvmSrc != NVM_RESTORE_NONE) {
+        gripper.beginAt(restoredGripDeg);
+    } else {
+        gripper.begin();
+    }
 
     Serial.println(F("Basic Commands:"));
     Serial.println(F("  home, home <1-5>     - Smart homing"));
@@ -179,6 +212,7 @@ void setup() {
     Serial.println(F("  move/deg/moveall     - Movement"));
     Serial.println(F("  grip <deg>/open/close - Gripper servo (pin 19)"));
     Serial.println(F("  ack [on|off]         - Command ACK confirmations"));
+    Serial.println(F("  savestate/clearstate - Persistent board memory"));
     Serial.println(F("  demo                 - Demo loop"));
     Serial.println(F("Speed Commands:"));
     Serial.println(F("  speed <percent>      - Global speed scale (e.g. speed 150)"));
@@ -199,9 +233,24 @@ void setup() {
 
     printSpeeds();
 
-    systemState = STATE_INIT;
+    systemState = allAxesHomed() ? STATE_READY : STATE_INIT;
+    if (nvmSrc != NVM_RESTORE_NONE) {
+        Serial.print(F(">> NVM: restored ("));
+        Serial.print(nvmSrc == NVM_RESTORE_RAM ? F("RAM") : F("EEPROM"));
+        Serial.print(F(", homed="));
+        Serial.print(restoredHomedCount);
+        Serial.print(F("/"));
+        Serial.print(NUM_AXES);
+        Serial.println(F(")"));
+        if (systemState == STATE_READY) {
+            Serial.println(F(">> System ready!"));
+        }
+    }
     Serial.println(F("System initialized."));
     Serial.println(F("======================================"));
+    if (nvmSrc != NVM_RESTORE_NONE) {
+        printPos();
+    }
 }
 
 void loop() {
@@ -215,6 +264,7 @@ void loop() {
     updateTrajectory();
     updateEnergyManager();
     gripper.update();
+    stateStore.update(motorController, &gripper, &speedProfile, &energyManager, ackMode);
 }
 
 void updateEnergyManager() {
@@ -246,6 +296,7 @@ void updateSystemState() {
         if (teachMode.isPlaying()) teachMode.stopPlayback();
         demoRunning = false;
         systemState = STATE_ESTOP;
+        stateStore.requestImmediateSave();
         Serial.println(F("EMERGENCY STOP!"));
         printPos();
         return;
@@ -262,11 +313,13 @@ void updateSystemState() {
             motorController->processHoming();
             if (motorController->allHomed()) {
                 systemState = STATE_READY;
+                stateStore.requestImmediateSave();
                 Serial.println(F(">> System ready!"));
                 printPos();
             } else if (!motorController->isHoming()) {
                 // هومینگ تک‌محوری تمام شد یا خطا داد
                 systemState = allAxesHomed() ? STATE_READY : STATE_INIT;
+                stateStore.requestImmediateSave();
                 printPos();
             }
             break;
@@ -578,13 +631,14 @@ void executeSerialCommand(String command) {
         if (teachMode.isPlaying()) teachMode.stopPlayback();
         systemState = STATE_ESTOP;
         demoRunning = false;
+        stateStore.requestImmediateSave();
         Serial.println(F("EMERGENCY STOP!"));
         printPos();
     }
     else if (command == F("reset")) {
         motorController->clearEmergencyStop();
         gripper.clearEmergencyStop();
-        systemState = STATE_READY;
+        systemState = allAxesHomed() ? STATE_READY : STATE_INIT;
         Serial.println(F("Emergency stop cleared"));
         printPos();
     }
@@ -602,6 +656,7 @@ void executeSerialCommand(String command) {
         if (motorController->isHoming()) motorController->abortHoming();
         for (int i = 0; i < NUM_AXES; i++) motorController->getAxis(i)->stop();
         gripper.stop();
+        stateStore.requestImmediateSave();
         if (systemState == STATE_MOVING || systemState == STATE_HOMING) {
             systemState = allAxesHomed() ? STATE_READY : STATE_INIT;
         }
@@ -805,11 +860,20 @@ void executeSerialCommand(String command) {
     else if (command.startsWith(F("fk "))) {
         handleFKCommand(command);
     }
-    // ==================== Energy Manager ====================
+    // ==================== Energy Manager & Persistent Memory ====================
+    else if (command == F("savestate")) {
+        stateStore.saveNow(motorController, &gripper, &speedProfile, &energyManager, ackMode);
+        Serial.println(F(">> NVM: state saved to EEPROM"));
+    }
+    else if (command == F("clearstate")) {
+        stateStore.clearAll(motorController);
+        if (systemState == STATE_READY) systemState = STATE_INIT;
+        Serial.println(F(">> NVM: saved state cleared - home required"));
+    }
     else if (command == F("sleep"))         { energyManager.sleep(); }
     else if (command == F("wake"))          { energyManager.wake(); }
-    else if (command == F("autosleep on"))  { energyManager.enableAutoSleep(); }
-    else if (command == F("autosleep off")) { energyManager.disableAutoSleep(); }
+    else if (command == F("autosleep on"))  { energyManager.enableAutoSleep(); stateStore.requestImmediateSave(); }
+    else if (command == F("autosleep off")) { energyManager.disableAutoSleep(); stateStore.requestImmediateSave(); }
     else if (command == F("help"))          { printSpeeds(); printUsage(); }
     // ==================== راهنمای دستورات بدون آرگومان ====================
     else if (command == F("move"))      { Serial.println(F("Format: move <axis 1-5> <steps>")); }
@@ -910,7 +974,7 @@ void printUsage() {
     pumpSerialRx();
     Serial.println(F("  enable|disable [<ax>] / estop / reset / stop"));
     Serial.println(F("  status / pos / ack [on|off] / demo / stopdemo"));
-    Serial.println(F("  savepos|loadpos|clearpos <slot> / listpos"));
+    Serial.println(F("  savestate / clearstate / savepos|loadpos|clearpos <slot> / listpos"));
     Serial.println(F("  timer <ms> <ax> <deg> / timers / cleartimers"));
     Serial.println(F("  teach / teach step / teach stop / play / play stop"));
     Serial.println(F("  ik <x> <y> <z> / fk <a1..a5>"));
@@ -957,7 +1021,7 @@ void printStatus() {
 
     // نسخه‌ی فریم‌ور و قابلیت‌های پروتکل در هر بلوکِ status
     Serial.println(F("FW: v" FIRMWARE_VERSION));
-    Serial.println(F("Caps: CRC8,ACK,POS,GRIP"));
+    Serial.println(F("Caps: CRC8,ACK,POS,GRIP,NVM"));
     Serial.println(ackMode ? F("Ack: ON") : F("Ack: OFF"));
     pumpSerialRx();
 
