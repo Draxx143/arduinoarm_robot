@@ -207,7 +207,7 @@ async function testLiveFollow(w, label) {
   input(20); input(30);
   ok(Math.abs(w.eval("S.targets[0]") - 30) < 0.01, `${label}: every slider input updates target immediately`);
   await sleep(190);
-  ok(follows().length === 2 && follows()[1] === 'follow 1 30', `${label}: unchanged 160ms coalescer transmits newest target (not old positions)`);
+  ok(follows().length === 2 && follows()[1] === 'follow 1 30', `${label}: FOLLOW coalescer transmits newest target (not old positions)`);
   input(40); input(50);
   w.eval("send('stop')");
   const afterStop = follows().length;

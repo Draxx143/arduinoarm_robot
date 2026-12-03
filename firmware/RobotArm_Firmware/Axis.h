@@ -161,6 +161,8 @@ private:
     volatile uint16_t _followIncrement;
     volatile uint8_t _followWatchdog; // foreground must refresh within 50ms
     float _followVelocity; // signed steps/s, foreground only
+    float _followAccel;    // signed steps/s^2 (jerk-limited ramp)
+    float _followLatency;  // measured foreground period (s), braking margin
     unsigned long _followAt;
     bool stepTick(); // slow path: a step is due, or homing needs supervision
     void planMove(int32_t target, uint32_t vmax);

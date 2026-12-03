@@ -880,6 +880,23 @@ int main() {
     check(!live->followTo(-1000) && !live->isFollowing() && live->getCurrentPosition() == emergencyLive,
           "E-STOP overrides follower and rejects new live targets");
     globalController->clearEmergencyStop();
+    // Fast back-and-forth slider targets: the S-curve follower must brake,
+    // reverse and settle exactly, without a limit-cycle around the target.
+    live->restoreState(0, true);
+    live->followTo(2500);
+    runTicks(STEP_TICK_FREQ / 2);
+    for (int n = 0; n < 8; n++) {
+        live->followTo((n & 1) ? -2500 : 2500);
+        runTicks(STEP_TICK_FREQ / 4);
+    }
+    live->followTo(1234);
+    runTicks(STEP_TICK_FREQ * 4);
+    check(live->getCurrentPosition() == 1234 && !live->isMoving(),
+          "Rapid slider reversals settle exactly (no jitter/oscillation)");
+    live->followTo(1235);
+    runTicks(STEP_TICK_FREQ / 2);
+    check(live->getCurrentPosition() == 1235 && !live->isMoving(),
+          "A one-step live target lands exactly without dithering");
     live->followTo(3000);
     runTicks(STEP_TICK_FREQ / 10);
     globalController->disableAxis(0);

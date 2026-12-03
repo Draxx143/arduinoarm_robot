@@ -1590,10 +1590,11 @@ function buildJoints() {
   });
 }
 
-/* Coalesce rapid slider/spinner changes into at most 2 commands
- * (leading + trailing). A flood of `deg` lines overruns the AVR's 64-byte
- * UART ring while it is busy -> dropped middle bytes -> garbled lines the
- * board reports as "Unknown command" / bogus angles. */
+/* Coalesce rapid slider/spinner changes into a bounded command stream.
+ * FOLLOW firmware gets fast target updates (40Hz) and smooths them with an
+ * S-curve; legacy deg/move firmware keeps the slow 160ms rate because a
+ * flood of `deg` lines overruns the AVR's 64-byte UART ring and restarts
+ * the motion profile on every sample. */
 const _jtPending = {};
 
 /* v1.0.36: sliders follow the board. A joint whose slider is being dragged
@@ -1733,6 +1734,7 @@ function sendJointLive(i, v) {
   p.fired = true;
   p.sent = v;
   sendJointTarget(i, v);                /* leading: first change is sent immediately */
+  const followStream = S.mode === "serial" && S.caps && S.caps.has("FOLLOW");
   p.t = setTimeout(() => {
     const val = p.last;
     const sent = p.sent;
@@ -1741,11 +1743,11 @@ function sendJointLive(i, v) {
     /* FIX: a single slider release must send exactly ONCE — the trailing
      * send only fires when the value moved on after the leading one */
     if (val !== sent) sendJointTarget(i, val);
-  }, 160);
+  }, followStream ? 25 : 160);
 }
 
-// Input sampling/coalescing is unchanged. New firmware handles trajectory
-// continuity; old firmware is never sent an unsupported command.
+// Input sampling stays in the UI; the firmware owns trajectory continuity.
+// Old firmware is never sent an unsupported command.
 function cancelLiveJointSends() {
   for (const k in _jtPending) {
     const pending = _jtPending[k];

@@ -92,6 +92,16 @@
 // سقف ضریب سرعت — اجازه نمی‌ده از MAX_SPEED تعریف‌شده‌ی هر محور بالاتر بره
 #define MAX_SPEED_LIMIT        12000  // steps/s
 
+// ---- Live slider following (FOLLOW) ----
+// S-curve jerk limit: time for acceleration to ramp from 0 to the axis
+// maximum. Larger = softer reversal but longer stopping distance.
+#define FOLLOW_JERK_RAMP_MS    80
+// Velocity-tracking time constant. Smaller follows the braking envelope
+// more tightly; larger is softer but needs more margin.
+#define FOLLOW_TRACK_TAU_MS    50
+// Minimum reaction-time margin used by the braking envelope.
+#define FOLLOW_MIN_LATENCY_MS  20
+
 // ============================================
 // هومینگ
 // ============================================

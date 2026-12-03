@@ -1207,7 +1207,9 @@ function applyJointPos(deg5) {
   viz.setAngles(deg5, S.mode === "sim");
 }
 
-/* v1.0.36: coalescer like the desktop - max ~2 commands per gesture */
+/* Live slider coalescer. FOLLOW firmware gets a fast target stream
+ * (40Hz) and does the smoothing itself; legacy deg/move firmware keeps
+ * the slow 160ms rate so its UART/planner is never flooded. */
 const _jtPending = {};
 function sendJointLive(i, v) {
   const pr = _jtPending[i] || (_jtPending[i] = { t: null, last: 0, fired: false, sent: null });
@@ -1216,16 +1218,17 @@ function sendJointLive(i, v) {
   pr.fired = true;
   pr.sent = v;
   sendJointTarget(i, v);
+  const followStream = S.mode === "serial" && S.caps && S.caps.has("FOLLOW");
   pr.t = setTimeout(() => {
     const val = pr.last, sent = pr.sent;
     pr.t = null; pr.fired = false; pr.last = 0; pr.sent = null;
     _jtPending[i] = null;
     if (val !== sent) sendJointTarget(i, val);
-  }, 160);
+  }, followStream ? 25 : 160);
 }
 
-// Input sampling/coalescing is unchanged. New firmware handles trajectory
-// continuity; old firmware is never sent an unsupported command.
+// Input sampling stays in the UI; the firmware owns trajectory continuity.
+// Old firmware is never sent an unsupported command.
 function cancelLiveJointSends() {
   for (const k in _jtPending) {
     const pending = _jtPending[k];

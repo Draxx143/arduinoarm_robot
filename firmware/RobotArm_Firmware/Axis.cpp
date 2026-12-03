@@ -56,6 +56,8 @@ Axis::Axis(uint8_t stepPin, uint8_t dirPin, uint8_t enablePin,
     _following = false;
     _followFraction = _followIncrement = _followWatchdog = 0;
     _followVelocity = 0;
+    _followAccel = 0;
+    _followLatency = 0.020f;
     _followAt = 0;
     _baseMaxSpeed     = maxSpeed;
     _baseAcceleration = acceleration;
@@ -321,6 +323,45 @@ void Axis::streamTo(int32_t targetPosition) {
     SREG = sreg;
 }
 
+// Distance needed to bring `speed` to zero when the acceleration currently
+// points along the direction of travel (`accelAlong` >= 0). The controller
+// first ramps acceleration down to -acc with the jerk limit, then holds full
+// braking. This is the real stopping distance of the S-curve follower, not
+// the optimistic v^2/(2a) of an ideal instantaneous-acceleration model.
+static float followStopDistanceFrom(float speed, float accelAlong, float acc, float jerk) {
+    if (!(speed > 0.0f)) return 0.0f;
+    if (accelAlong < 0.0f) accelAlong = 0.0f;
+    if (accelAlong > acc) accelAlong = acc;
+    const float t1 = (accelAlong + acc) / jerk;       // ramp a -> -acc
+    const float v1 = speed + accelAlong * t1 - 0.5f * jerk * t1 * t1;
+    const float d1 = speed * t1 + 0.5f * accelAlong * t1 * t1
+                   - (1.0f / 6.0f) * jerk * t1 * t1 * t1;
+    if (v1 > 0.0f) {
+        return d1 + v1 * v1 / (2.0f * acc);
+    }
+    // The axis stops while acceleration is still ramping down.
+    const float t = (accelAlong + sqrtf(accelAlong * accelAlong + 2.0f * jerk * speed)) / jerk;
+    return speed * t + 0.5f * accelAlong * t * t
+         - (1.0f / 6.0f) * jerk * t * t * t;
+}
+
+// Fastest speed that can still stop inside `distance`, given the acceleration
+// the axis has right now. Binary search keeps this monotone and avoids a
+// fragile closed-form inverse; at the 100Hz follow rate the extra math is
+// negligible next to the UART and step-generation work.
+static float followAllowedSpeed(float distance, float accelAlong, float acc,
+                                float jerk, float vmax) {
+    if (!(distance > 0.0f)) return 0.0f;
+    if (followStopDistanceFrom(vmax, accelAlong, acc, jerk) <= distance) return vmax;
+    float lo = 0.0f, hi = vmax;
+    for (uint8_t i = 0; i < 10; i++) {
+        const float mid = 0.5f * (lo + hi);
+        if (followStopDistanceFrom(mid, accelAlong, acc, jerk) <= distance) lo = mid;
+        else                                                                hi = mid;
+    }
+    return lo;
+}
+
 // Live retargeting must NOT call planMove(): it stops the pulse engine,
 // rebuilds 128 ramp entries, and can flip DIR while still at cruising speed.
 bool Axis::followTo(int32_t target) {
@@ -332,6 +373,8 @@ bool Axis::followTo(int32_t target) {
     cli();
     if (!_following) {
         _followVelocity = initialVelocity;
+        _followAccel = 0;
+        _followLatency = 0.020f;
         _followFraction = 0;
         _followIncrement = 0;
         _followAt = now;
@@ -353,33 +396,65 @@ void Axis::updateFollow() {
     unsigned long elapsed = now - _followAt;
     if (elapsed < 10UL) return;
     _followAt = now;
-    // A delayed foreground pass must never apply one huge velocity jump.
-    if (elapsed > 10UL) elapsed = 10UL;
+    // Use the real elapsed time. The old code clamped this to 10ms, so a
+    // 30ms foreground loop only produced one third of the configured
+    // acceleration while the braking curve still assumed full deceleration.
+    // That mismatch made the arm overshoot, reverse and oscillate (jitter).
+    if (elapsed > 100UL) elapsed = 100UL;
     const float dt = (float)elapsed * 0.001f;
     const int32_t pos = getCurrentPosition();
     const int32_t goal = getTargetPosition();
     const float distance = (float)(goal - pos);
     const float acc = (float)_acceleration;
-    const float dv = acc * dt;
-    // Include a controller-latency margin in the stopping envelope. Respect
-    // both the requested goal and available travel towards either soft limit.
+    const float jerk = acc / ((float)FOLLOW_JERK_RAMP_MS * 0.001f);
+    const float oldV = _followVelocity;
+    // Track the actual control period. A target can arrive just after a
+    // control pass, so the stopping envelope must include one full period of
+    // travel at the current speed plus the physical braking distance.
+    if (dt > _followLatency) _followLatency = dt;
+    else _followLatency += 0.05f * (dt - _followLatency);
+    float latency = _followLatency + (float)FOLLOW_MIN_LATENCY_MS * 0.001f;
+    if (latency > 0.120f) latency = 0.120f;
+    // Respect both the requested goal and available travel towards either
+    // soft limit. Reserve the distance covered before the next control pass.
     float brakeDistance = fabsf(distance);
-    const int8_t travelDir = _followVelocity < 0 ? -1 : _followVelocity > 0 ? 1 : distance < 0 ? -1 : 1;
+    const int8_t travelDir = oldV < 0 ? -1 : oldV > 0 ? 1 : distance < 0 ? -1 : 1;
     const float room = (float)(travelDir > 0 ? _softMax - pos : pos - _softMin);
     if (room < brakeDistance) brakeDistance = room;
-    const float margin = acc * 0.020f;
-    float allowed = sqrtf(margin * margin + 2.0f * acc * brakeDistance) - margin;
-    if (allowed > (float)_maxSpeed) allowed = (float)_maxSpeed;
+    // Acceleration that is currently helping the axis move toward the target
+    // makes the real stopping distance longer; acceleration away from it is
+    // ignored (conservative). Also reserve the distance covered during one
+    // full reaction period, including the speed gained while accelerating.
+    const int8_t targetDir = distance > 0 ? 1 : distance < 0 ? -1 : 0;
+    float accelAlong = _followAccel * (float)targetDir;
+    if (accelAlong < 0.0f) accelAlong = 0.0f;
+    if (accelAlong > acc) accelAlong = acc;
+    brakeDistance -= fabsf(oldV) * latency + 0.5f * accelAlong * latency * latency;
+    if (brakeDistance < 0.0f) brakeDistance = 0.0f;
+    float allowed = followAllowedSpeed(brakeDistance, accelAlong, acc, jerk, (float)_maxSpeed);
     float want = distance > 0 ? allowed : distance < 0 ? -allowed : 0;
-    const float oldV = _followVelocity;
-    // First brake to zero, then reverse on a later control pass. Never reuse
-    // the unsigned cruising speed in the opposite direction.
-    if (oldV * want < 0) want = 0;
-    float change = want - oldV;
-    if (change > dv) change = dv;
-    if (change < -dv) change = -dv;
-    const float velocity = oldV + change;
-    if (distance == 0 && fabsf(velocity) < 1.0f) { stop(); return; }
+    // Signed velocity + acceleration/jerk limiting already guarantees that a
+    // reversal first brakes to zero and only then builds speed the other way.
+    // Do NOT force want=0 while the signs differ: with a pure proportional
+    // approach the velocity would asymptotically approach +0 and never cross
+    // it, leaving the axis stuck just short of a reversed target.
+    // Jerk-limited velocity tracking: the acceleration itself ramps, so the
+    // motor never sees an instantaneous torque step. This is what removes
+    // the mechanical buzz/step-skipping on quick slider reversals.
+    float aDes = (want - oldV) / ((float)FOLLOW_TRACK_TAU_MS * 0.001f);
+    if (aDes > acc) aDes = acc;
+    if (aDes < -acc) aDes = -acc;
+    float a = _followAccel;
+    const float da = jerk * dt;
+    if (aDes > a + da) a += da;
+    else if (aDes < a - da) a -= da;
+    else a = aDes;
+    float velocity = oldV + a * dt;
+    if (velocity > (float)_maxSpeed) { velocity = (float)_maxSpeed; if (a > 0) a = 0; }
+    if (velocity < -(float)_maxSpeed) { velocity = -(float)_maxSpeed; if (a < 0) a = 0; }
+    // Land exactly on the target instead of dithering around it.
+    if (distance == 0 && fabsf(velocity) * dt < 0.5f) { stop(); return; }
+    _followAccel = a;
     _followVelocity = velocity;
     const int8_t dir = velocity < 0 ? -1 : 1;
     float magnitude = fabsf(velocity);
@@ -458,6 +533,8 @@ void Axis::stop() {
     _following = false;
     _followIncrement = 0;
     _followVelocity = 0;
+    _followAccel = 0;
+    _followLatency = 0.020f;
     _active         = false;
     _moving         = false;
     _homing         = false;
