@@ -710,6 +710,10 @@ function rxLine(line) {
   const RE_BLOCK_BREAKER = /^(Moving |>> (?!POS\b|GRIP\b)|!!(?!\s*EMERGENCY STOP ACTIVE)|Format:|Invalid|Unknown|Saved |Loaded |Slot )/;
   /* the echo of a command the GUI sent itself (a poll), not of the user's */
   const echoOf = /^>(?!>)\s*(.+)$/.exec(t);
+  if (echoOf) {
+    S._lastBoardEcho = echoOf[1].trim().toLowerCase();
+    S._lastBoardEchoAt = Date.now();
+  }
   const isAutoEcho = !!echoOf && S._autoEcho != null &&
     Date.now() - (S._autoEchoAt || 0) < 1500 &&
     echoOf[1].trim().toLowerCase() === S._autoEcho;
@@ -880,6 +884,7 @@ function rxLine(line) {
       break;
     case "pos":                       /* v1.0.36: board-driven slider sync */
       S.sawPosLine = true;
+      S.posUnsupported = false;
       enablePosPollIfNeeded();
       applyJointPos(ev.deg);
       break;
@@ -921,17 +926,19 @@ function rxLine(line) {
       S.fwVersion = ev.version;
       S.legacyFw = !FW.versionOk(ev.version);
       enablePosPollIfNeeded();
+      if (S.legacyFw && !S._speedBoostedLegacy && S.mode === "serial") {
+        S._speedBoostedLegacy = true;
+        send("speed 150", { auto: true });
+      }
       if (S.legacyFw && !S._fwWarned) {
         S._fwWarned = true;
-        toast(`Board firmware is v${ev.version} — v${FW.EXPECTED_FW}+ recommended (legacy compatibility mode active).`, "warn", 7000);
+        toast(`Board firmware is v${ev.version} — v${FW.EXPECTED_FW}+ recommended (legacy compatibility mode + 150% speed active).`, "warn", 7000);
       }
       break;
     case "rangeError":
       toast(`Axis ${ev.axis + 1} angle is out of range!`, "err");
       break;
     case "unknown":
-      /* if this "unknown" came from our own sync poll, silence it instead */
-      if (disablePosIfUnsupported()) break;
       if (S._ackProbeAt && Date.now() - S._ackProbeAt < 1500) {
         S._ackProbeAt = 0;
         S.localAckMode = !!S.ackOn;
@@ -939,6 +946,8 @@ function rxLine(line) {
         addConsole("sys", `[SYS] Board firmware does not support 'ack' natively — local ACK mode ${S.localAckMode ? "ON" : "OFF"}`);
         break;
       }
+      /* if this "unknown" came from our own sync poll on old pre-v1.0.36 firmware, silence it */
+      if (disablePosIfUnsupported()) break;
       toast("Unknown command — see the Reference tab", "warn");
       break;
     case "homingStart": toast("Smart homing started…", "info"); break;
@@ -986,6 +995,8 @@ function setMode(mode) {
     S.legacyFw = false;
     S.fwVersion = null;
     S._fwWarned = false;
+    S._speedBoostedLegacy = false;
+    S._lastBoardEcho = null;
   }
   renderConnCard();
   const led = $("led");
@@ -1348,7 +1359,11 @@ bindLinkEvents(S.serial);
  * ============================================================ */
 function enablePosPollIfNeeded() {
   if (S.mode !== "serial" || S.posUnsupported || S.posTimer) return;
-  if (S.sawPosLine || S.fwVersion || (S.caps && S.caps.has("POS"))) {
+  /* Start 330ms 'pos' polling only after the board proves it speaks POS
+     (every v1.0.36+ board emits '>> POS ...' at the end of 'status', and
+     v1.0.44+ also advertises 'Caps: ...POS...'). Pre-v1.0.36 boards never
+     receive 'pos' at all and sync cleanly from 'status' instead. */
+  if (S.sawPosLine || (S.caps && S.caps.has("POS"))) {
     S.posTimer = setInterval(pollPos, 330);
   }
 }
@@ -1365,23 +1380,27 @@ function restartPoll() {
   const v = parseInt($("selPoll").value, 10);
   if (v > 0) S.pollTimer = setInterval(pollStatus, v);
   /* In simulator mode, syncSimFrame() updates at 60 FPS directly without polling.
-     On real serial hardware, start 'pos' polling as soon as we confirm the board
-     speaks the modern protocol (so legacy pre-pos firmware never gets 'Unknown command'). */
+     On real serial hardware, start 'pos' polling once the board confirms POS support. */
   if (S.mode === "serial") enablePosPollIfNeeded();
 }
 
-/* A board running older firmware does not know "pos". As soon as we see that,
-   switch the sync channel off and say so ONCE — otherwise a toast would pop up
-   every 330 ms. The status poll keeps working untouched. */
+/* Safety fallback if 'pos' was ever sent to a pre-v1.0.36 board that echoed
+   '> pos' followed by 'Unknown command'. Never triggers if '>> POS' was already
+   seen, or if the 'Unknown command' belonged to any other command/noise. */
 function disablePosIfUnsupported() {
   if (!S.posTimer || S.posUnsupported) return false;
+  if (S.sawPosLine || (S.caps && S.caps.has("POS"))) return false;
   if (Date.now() - (S._lastPosPollAt || 0) > 1500) return false;  /* not our poll */
+  if (S._lastBoardEcho && Date.now() - (S._lastBoardEchoAt || 0) < 1500 &&
+      S._lastBoardEcho !== "pos") {
+    return false;
+  }
   clearInterval(S.posTimer);
   S.posTimer = null;
   S.posUnsupported = true;
-  toast("The board does not know the 'pos' command (older firmware) — slider sync is off. Flash firmware/RobotArm_Firmware/ to the Mega and reconnect.", "err", 10000);
+  addConsole("sys", "[SYS] Legacy firmware without 'pos' command — syncing sliders via 'status' instead.");
   const h = $("portHint");
-  if (h) h.innerHTML = `<b style="color:#ff9b9e">&#9888; Board firmware has no 'pos' channel</b> — to make the sliders follow the real board (and to get the J5 zero offset), flash <b>firmware/RobotArm_Firmware/</b> to the Mega and reconnect.`;
+  if (h) h.innerHTML = `<b style="color:#ff9b9e">&#9888; Board firmware has no 'pos' channel</b> — sliders will sync at the status poll rate; for 3 Hz live sync and latest fixes, flash <b>firmware/RobotArm_Firmware/</b> (v${FW.EXPECTED_FW}) to the Mega.`;
   return true;
 }
 

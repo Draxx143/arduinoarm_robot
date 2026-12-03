@@ -107,6 +107,15 @@ async function testSimAndProtocol(label, fwFile, simFile) {
   ok(capsEv && capsEv.type === "caps" && capsEv.caps.includes("CRC8") && capsEv.caps.includes("ACK"),
      `${label}: Parse.line parses Caps: header`);
 
+  /* 1b. +50% joint speed, acceleration & homing speed across all 5 axes */
+  const maxSpeeds = FW.AXES.map((a) => a.maxSpeed).join(",");
+  const accels = FW.AXES.map((a) => a.accel).join(",");
+  const homeSpeeds = FW.AXES.map((a) => a.homingSpeed).join(",");
+  ok(maxSpeeds === "3000,3000,1500,1500,1500" &&
+     accels === "9000,7500,4500,6000,6000" &&
+     homeSpeeds === "1350,1350,900,1050,1050",
+     `${label}: +50% joint speeds/accels/homingSpeeds synced (${maxSpeeds})`);
+
   /* 2. Smooth continuous C0 motion & non-teleporting POS */
   const rx = [];
   const sim = new SimFirmware((l) => rx.push(l));
@@ -225,7 +234,7 @@ async function testDomScenarios(JSDOM, VirtualConsole, port) {
           start(c) {
             ctrl = c;
             setTimeout(() => {
-              c.enqueue(new TextEncoder().encode("AXIS-5 Firmware v1.0.44\nCaps: CRC8,ACK,POS,GRIP\n"));
+              c.enqueue(new TextEncoder().encode("AXIS-5 Firmware v1.0.45\nCaps: CRC8,ACK,POS,GRIP\n"));
             }, 20);
           },
         }),
@@ -275,7 +284,7 @@ async function testDomScenarios(JSDOM, VirtualConsole, port) {
     await sleep(80);
     ok(w.eval("S.ackOn === false && S.sim.ackMode === false"), "Web GUI: btnAck disables ACK mode cleanly");
 
-    /* Connect Web Serial v1.0.44 -> verify Caps enables CRC8 framing, then unplug cleanly */
+    /* Connect Web Serial v1.0.45 -> verify Caps enables CRC8 framing, then unplug cleanly */
     w.eval("stopSim()");
     await w.eval("toggleSerial()");
     await sleep(250);
@@ -286,6 +295,11 @@ async function testDomScenarios(JSDOM, VirtualConsole, port) {
     await sleep(60);
     ok(written.some((s) => /^\$deg 1 15\*[0-9A-F]{2}\r?\n$/.test(s)),
        `Web GUI: serial TX uses $cmd*CRC8 framing (${JSON.stringify(written[0] || "").trim()})`);
+
+    /* Verify an unrelated Unknown command within <330ms of a pos poll NEVER falsely disables POS */
+    w.eval("S._lastPosPollAt = Date.now(); rxLine('> bogus'); rxLine(\"Unknown command - send 'help'\");");
+    ok(w.eval("S.posUnsupported === false && S.posTimer !== null"),
+       "Web GUI: unrelated 'Unknown command' never triggers false \"no 'pos' channel\" warning");
 
     /* Simulate physical USB unplug */
     const errsBefore = Array.from(doc.querySelectorAll("#consoleBox .err")).length;
@@ -308,7 +322,7 @@ async function testDomScenarios(JSDOM, VirtualConsole, port) {
     const { dom } = await openPage("desktop-app/renderer/index.html", (w) => {
       w.electronAPI = {
         isElectron: true,
-        appVersion: "1.0.60",
+        appVersion: "1.0.61",
         serialDriverAvailable: async () => false,
         serialStats: async () => ({ mainRx: 120, kind: "py" }),
         portHolders: async () => ({ pids: [], procs: [] }),
@@ -352,6 +366,10 @@ async function testDomScenarios(JSDOM, VirtualConsole, port) {
     await sleep(300);
     ok(w.eval("S.mode === 'serial' && S.legacyFw === true && S.crcCapable === false"),
        "Desktop App: detects legacy firmware (v1.0.35) and keeps unframed plain TX");
+    ok(txLog.includes("speed 150"),
+       "Desktop App: automatically sends 'speed 150' (+50% speed boost) to legacy firmware on connect");
+    ok(!/no 'pos' channel/i.test((doc.getElementById("portHint") || {}).textContent || ""),
+       "Desktop App: pre-POS legacy firmware syncs via status without false \"no 'pos' channel\" error");
     ok(Math.abs(parseFloat(doc.getElementById("jSlider0").value) - 10) < 0.5,
        "Desktop App: syncs joint sliders from legacy status block when POS is unavailable");
 

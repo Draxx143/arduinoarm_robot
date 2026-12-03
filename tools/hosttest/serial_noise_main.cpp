@@ -114,8 +114,8 @@ int main() {
         setup();
         bootOut = cap.finish();
     }
-    check(bootOut.find("AXIS-5 Firmware v1.0.44") != std::string::npos,
-          "Boot banner reports v1.0.44");
+    check(bootOut.find("AXIS-5 Firmware v1.0.45") != std::string::npos,
+          "Boot banner reports v1.0.45");
     check(bootOut.find("Caps: CRC8,ACK,POS,GRIP") != std::string::npos,
           "Boot banner advertises Caps: CRC8,ACK,POS,GRIP");
 

@@ -313,6 +313,10 @@ function rxLine(line, fromSim = false) {
   const RE_BLOCK_BREAKER = /^(Moving |>> (?!POS\b|GRIP\b)|!!(?!\s*EMERGENCY STOP ACTIVE)|Format:|Invalid|Unknown|Saved |Loaded |Slot )/;
   /* اکوی دستوری که خودِ GUI فرستاده (poll) — نه اکوی دستورِ کاربر */
   const echoOf = /^>(?!>)\s*(.+)$/.exec(trimmed);
+  if (echoOf) {
+    S._lastBoardEcho = echoOf[1].trim().toLowerCase();
+    S._lastBoardEchoAt = Date.now();
+  }
   const isAutoEcho = !!echoOf && S._autoEcho != null &&
     Date.now() - (S._autoEchoAt || 0) < 1500 &&
     echoOf[1].trim().toLowerCase() === S._autoEcho;
@@ -463,6 +467,7 @@ function rxLine(line, fromSim = false) {
       break;
     case "pos":                       /* v1.0.36: همگام‌سازی اسلایدرها از سمت برد */
       S.sawPosLine = true;
+      S.posUnsupported = false;
       enablePosPollIfNeeded();
       applyJointPos(ev.deg);
       break;
@@ -504,19 +509,21 @@ function rxLine(line, fromSim = false) {
       S.fwVersion = ev.version;
       S.legacyFw = !FW.versionOk(ev.version);
       enablePosPollIfNeeded();
+      if (S.legacyFw && !S._speedBoostedLegacy && S.mode === "serial") {
+        S._speedBoostedLegacy = true;
+        send("speed 150", { auto: true });
+      }
       if (S.legacyFw && !S._fwWarned) {
         S._fwWarned = true;
-        toast(`فریم‌ور برد v${ev.version} است — v${FW.EXPECTED_FW}+ توصیه می‌شود (حالت سازگاری فعال شد).`, "warn", 7000);
+        toast(`فریم‌ور برد v${ev.version} است — v${FW.EXPECTED_FW}+ توصیه می‌شود (حالت سازگاری + سرعت ۱۵۰٪ فعال شد).`, "warn", 7000);
         const h = $("portHint");
-        if (h) h.innerHTML = `<b style="color:#ff9b9e">⚠ فریم‌ور برد قدیمی است (v${ev.version})</b> — برای CRC ضدنویز و ACK سخت‌افزاری، فریم‌ور v${FW.EXPECTED_FW} را از <b>firmware/RobotArm_Firmware/</b> روی Mega فلش کن.`;
+        if (h) h.innerHTML = `<b style="color:#ff9b9e">⚠ فریم‌ور برد قدیمی است (v${ev.version})</b> — برای CRC ضدنویز، ACK سخت‌افزاری و سرعت پیش‌فرض جدید، فریم‌ور v${FW.EXPECTED_FW} را از <b>firmware/RobotArm_Firmware/</b> روی Mega فلش کن.`;
       }
       break;
     case "rangeError":
       toast(`زاویه‌ی محور ${ev.axis + 1} خارج از محدوده مجاز است!`, "err");
       break;
     case "unknown":
-      /* اگر این «ناشناخته» مالِ poll همگام‌سازی است، خاموشش کن و هشدار نده */
-      if (disablePosIfUnsupported()) break;
       if (S._ackProbeAt && Date.now() - S._ackProbeAt < 1500) {
         S._ackProbeAt = 0;
         S.localAckMode = !!S.ackOn;
@@ -524,6 +531,8 @@ function rxLine(line, fromSim = false) {
         addConsole("sys", `[SYS] فریم‌ور برد دستور ack ندارد — حالت تاییدیه محلی ${S.localAckMode ? "روشن" : "خاموش"} شد`);
         break;
       }
+      /* اگر این «ناشناخته» مالِ poll همگام‌سازی روی برد قدیمی است، خاموشش کن */
+      if (disablePosIfUnsupported()) break;
       toast("دستور ناشناخته — راهنما را ببین", "warn");
       break;
     case "homingStart": toast("هومینگ هوشمند شروع شد…", "info"); break;
@@ -704,6 +713,8 @@ function setMode(mode) {
     S.legacyFw = false;
     S.fwVersion = null;
     S._fwWarned = false;
+    S._speedBoostedLegacy = false;
+    S._lastBoardEcho = null;
   }
   renderConnCard();
   const led = $("led");
@@ -816,7 +827,7 @@ S.serial.onError = (m) => {
  * ============================================================ */
 function enablePosPollIfNeeded() {
   if (S.mode !== "serial" || S.posUnsupported || S.posTimer) return;
-  if (S.sawPosLine || S.fwVersion || (S.caps && S.caps.has("POS"))) {
+  if (S.sawPosLine || (S.caps && S.caps.has("POS"))) {
     S.posTimer = setInterval(pollPos, 330);
   }
 }
@@ -835,18 +846,23 @@ function restartPoll() {
   if (S.mode === "serial") enablePosPollIfNeeded();
 }
 
-/* بردی که فریم‌ور قدیمی دارد «pos» را نمی‌شناسد. به‌محضِ فهمیدنش کانال
-   همگام‌سازی را خاموش می‌کنیم و **یک بار** توضیح می‌دهیم — وگرنه هر
-   ۳۳۰ میلی‌ثانیه یک هشدار روی صفحه می‌آمد. poll وضعیت دست‌نخورده می‌ماند. */
+/* ایمنی اضافه برای بردهای قدیمی پیش از v1.0.36 که دستور «pos» نداشتند.
+   اگر قبلاً «>> POS» دیده شده یا خطای ناشناخته مربوط به دستور دیگری است،
+   هرگز به اشتباه کانال POS را از کار نمی‌اندازد. */
 function disablePosIfUnsupported() {
   if (!S.posTimer || S.posUnsupported) return false;
+  if (S.sawPosLine || (S.caps && S.caps.has("POS"))) return false;
   if (Date.now() - (S._lastPosPollAt || 0) > 1500) return false;  /* مالِ pos نبود */
+  if (S._lastBoardEcho && Date.now() - (S._lastBoardEchoAt || 0) < 1500 &&
+      S._lastBoardEcho !== "pos") {
+    return false;
+  }
   clearInterval(S.posTimer);
   S.posTimer = null;
   S.posUnsupported = true;
-  toast("برد دستور «pos» را نمی‌شناسد (فریم‌ور قدیمی) — همگام‌سازی اسلایدر با برد خاموش شد. firmware/RobotArm_Firmware/ را روی Mega فلش کن و دوباره وصل شو.", "err", 10000);
+  addConsole("sys", "[SYS] فریم‌ور برد دستور «pos» ندارد — همگام‌سازی اسلایدر از راه status انجام می‌شود.");
   const h = $("portHint");
-  if (h) h.innerHTML = `<b style="color:#ff9b9e">⚠ فریم‌ورِ برد «pos» ندارد</b> — برای اینکه اسلایدرها موقعیت واقعی برد را دنبال کنند و آفست صفرِ J5 اعمال شود، <b>firmware/RobotArm_Firmware/</b> را روی Mega فلش کن و دوباره وصل شو.`;
+  if (h) h.innerHTML = `<b style="color:#ff9b9e">⚠ فریم‌ورِ برد «pos» ندارد</b> — اسلایدرها با نرخ status همگام می‌شوند؛ برای همگام‌سازی زنده و آخرین اصلاحات، <b>firmware/RobotArm_Firmware/</b> (v${FW.EXPECTED_FW}) را روی Mega فلش کن.`;
   return true;
 }
 

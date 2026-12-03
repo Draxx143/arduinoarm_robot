@@ -101,7 +101,7 @@ function makeBoard() {
     },
     reply() {
       /* پاسخِ واقعیِ فریم‌ور: بلوکِ status + خطِ POS (همان قالبِ Config.h) */
-      const block = "=== System Status ===\nState: Ready\nFW: v1.0.44\n" +
+      const block = "=== System Status ===\nState: Ready\nFW: v1.0.45\n" +
         "Homed: J1[ok] J2[ok] J3[ok] J4[ok] J5[ok]\n======================\n" +
         ">> POS 0.0,0.0,0.0,0.0,0\n";
       if (this.onData) {

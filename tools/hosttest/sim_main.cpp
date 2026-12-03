@@ -371,19 +371,22 @@ int main() {
     }
     double dt = elapsed() - t0;
     // تئوری مطابق پروفایل واقعی فریم‌ور: رمپ‌ها تا RAMP_MIN_SPEED پایین
-    // می‌آیند (نه تا صفر)، پس مسافت رمپ = (v^2 - vmin^2)/(2a) است.
+    // می‌آیند (نه تا صفر)، و در فاز کروز سرعت به STEP_TICK_FREQ / ceil(STEP_TICK_FREQ / v)
+    // گسسته می‌شود (مشابه تست ۹).
     double v    = (double)ax->getMaxSpeed();
+    uint32_t cTicks = (uint32_t)ceil((double)STEP_TICK_FREQ / v);
+    double vcruise  = (double)STEP_TICK_FREQ / (double)cTicks;
     double acc  = (double)ax->getAcceleration();
     double vmin = (double)RAMP_MIN_SPEED;
     double rampSteps = (v * v - vmin * vmin) / (2.0 * acc);
-    double theory = ((double)TARGET - 2.0 * rampSteps) / v + 2.0 * (v - vmin) / acc;
-    printf("   مسافت=%d  زمان=%.3f s  تئوری=%.3f s  خطا=%.1f%%  اوج سرعت=%llu (MAX=%u)  رمپ=%d استپ\n",
+    double theory = ((double)TARGET - 2.0 * rampSteps) / vcruise + 2.0 * (v - vmin) / acc;
+    printf("   مسافت=%d  زمان=%.3f s  تئوری=%.3f s  خطا=%.1f%%  اوج سرعت=%llu (MAX=%u, قابل‌دستیابی=%.0f)  رمپ=%d استپ\n",
            (int)TARGET, dt, theory, 100.0 * fabs(dt - theory) / theory,
-           (unsigned long long)peak, (unsigned)ax->getMaxSpeed(), (int)rampSteps);
+           (unsigned long long)peak, (unsigned)ax->getMaxSpeed(), vcruise, (int)rampSteps);
     check(ax->getCurrentPosition() == TARGET, "دقیقاً به هدف رسید");
     check(fabs(dt - theory) / theory < 0.02, "زمان حرکت با تئوری زیر ۲٪ اختلاف دارد");
-    check(peak >= (uint64_t)(v * 0.98) && peak <= (uint64_t)(v * 1.05),
-          "به سرعت بیشینه‌ی پیکربندی‌شده رسید");
+    check(peak >= (uint64_t)(vcruise * 0.98) && peak <= (uint64_t)v,
+          "به سرعت بیشینه‌ی قابل‌دستیابی رسید (بدون عبور از سقف)");
 
     // ------------------------------------------------------------------
     header("تست ۹: سقف سرعت — MAX_SPEED واقعاً اعمال می‌شود");

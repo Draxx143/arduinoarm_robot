@@ -27,7 +27,7 @@ const pickRealPorts = portnames.pickRealPorts;
 
 /* نسخه‌ی فریم‌وری که این اپ انتظار دارد — باید با FIRMWARE_VERSION در
  * firmware/RobotArm_Firmware/Config.h یکی باشد (تستِ مرحله‌ی ۵ چک می‌کند). */
-const EXPECTED_FW = "1.0.44";
+const EXPECTED_FW = "1.0.45";
 const openSerialPorts = new Map();
 let serialSeq = 0;
 const RE_WIN_DISC = /device.*not functioning|device.*lost|getoverlappedresult|operation.*aborted|device.*not connected|input\/output error|no such device|broken pipe|the port is closed|access is denied/i;

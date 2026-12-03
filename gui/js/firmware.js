@@ -12,7 +12,7 @@ const FW = {
   BAUD: 115200,
 
   /* v1.0.44: فریم‌ور با بافر سریال ۲۵۶ بایتی غیرمسدودساز، CRC-8، ACK و گاردهای ایمنی */
-  EXPECTED_FW: "1.0.44",
+  EXPECTED_FW: "1.0.45",
 
   /* CRC-8-ATM (poly=0x07, init=0x00) — دقیقاً هم‌ارز serialCrc8() در فریم‌ور */
   crc8(str) {
@@ -98,7 +98,7 @@ const FW = {
       /* ---- generated from firmware Config.h by tools/sync_gui_config.py ---- */
       min: -110, max: 110,
       stepsPerDeg: 44.44, stepsPerRev: 200, microstep: 16, gear: "1:5",
-      maxSpeed: 2000, accel: 6000, backoff: 5200, homingSpeed: 900, zeroOffsetDeg: 0,
+      maxSpeed: 3000, accel: 9000, backoff: 5200, homingSpeed: 1350, zeroOffsetDeg: 0,
       soft: { min: -4888, max: 4888 },
       /* ---- end generated ---- */
       pins: { step: "A0", dir: "A1", enable: "38", endstop: "3" },
@@ -108,7 +108,7 @@ const FW = {
       /* ---- generated from firmware Config.h by tools/sync_gui_config.py ---- */
       min: 0, max: 100,
       stepsPerDeg: 53.33, stepsPerRev: 200, microstep: 16, gear: "1:6",
-      maxSpeed: 2000, accel: 5000, backoff: 300, homingSpeed: 900, zeroOffsetDeg: 0,
+      maxSpeed: 3000, accel: 7500, backoff: 300, homingSpeed: 1350, zeroOffsetDeg: 0,
       soft: { min: 0, max: 5333 },
       /* ---- end generated ---- */
       pins: { step: "A6", dir: "A7", enable: "A2", endstop: "14" },
@@ -118,7 +118,7 @@ const FW = {
       /* ---- generated from firmware Config.h by tools/sync_gui_config.py ---- */
       min: 0, max: 55,
       stepsPerDeg: 71.11, stepsPerRev: 200, microstep: 16, gear: "1:8",
-      maxSpeed: 1000, accel: 3000, backoff: 200, homingSpeed: 600, zeroOffsetDeg: 0,
+      maxSpeed: 1500, accel: 4500, backoff: 200, homingSpeed: 900, zeroOffsetDeg: 0,
       soft: { min: 0, max: 3911 },
       /* ---- end generated ---- */
       pins: { step: "46", dir: "48", enable: "A8", endstop: "18" },
@@ -128,7 +128,7 @@ const FW = {
       /* ---- generated from firmware Config.h by tools/sync_gui_config.py ---- */
       min: -90, max: 90,
       stepsPerDeg: 26.67, stepsPerRev: 200, microstep: 16, gear: "1:3",
-      maxSpeed: 1000, accel: 4000, backoff: 3000, homingSpeed: 700, zeroOffsetDeg: 0,
+      maxSpeed: 1500, accel: 6000, backoff: 3000, homingSpeed: 1050, zeroOffsetDeg: 0,
       soft: { min: -2400, max: 2400 },
       /* ---- end generated ---- */
       pins: { step: "26", dir: "28", enable: "24", endstop: "2" },
@@ -138,7 +138,7 @@ const FW = {
       /* ---- generated from firmware Config.h by tools/sync_gui_config.py ---- */
       min: -90, max: 90,
       stepsPerDeg: 22.22, stepsPerRev: 200, microstep: 16, gear: "1:2.5",
-      maxSpeed: 1000, accel: 4000, backoff: 200, homingSpeed: 700, zeroOffsetDeg: 90,
+      maxSpeed: 1500, accel: 6000, backoff: 200, homingSpeed: 1050, zeroOffsetDeg: 90,
       soft: { min: -2000, max: 2000 },
       /* ---- end generated ---- */
       pins: { step: "36", dir: "34", enable: "30", endstop: "15" },

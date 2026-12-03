@@ -16,7 +16,7 @@
 // پس EXPECTED_FW در gui/js/firmware.js و desktop-app/renderer/js/core.js باید
 // دقیقاً همین باشد — وگرنه GUI بی‌دلیل هشدار «فریم‌ور قدیمی» می‌دهد.
 // تستِ مرحله‌ی ۵ در tools/hosttest/run_tests.sh همین تطابق را چک می‌کند.
-#define FIRMWARE_VERSION "1.0.44"
+#define FIRMWARE_VERSION "1.0.45"
 
 // ظرفیت بافر حلقه‌ای دریافت سریال (در کنار بافر ۶۴ بایتی خود AVR)
 // تا موقع چاپ بلوک‌های بلند (status / speeds / help) هیچ بایتی از دست نرود
@@ -127,12 +127,11 @@
 #define AXIS_X_MICROSTEP      16     // 1/16 microstepping
 #define AXIS_X_GEAR_RATIO     5      // Gear ratio
 #define AXIS_X_INVERT_DIR     true
-#define AXIS_X_MAX_SPEED      2000   // steps/second  (= 45°/s)
-// شتاب: با 700 قبلی، رمپ شتاب ۶۴ درجه طول می‌کشید! یعنی هیچ حرکتی
-// هیچ‌وقت به سرعت بیشینه نمی‌رسید. مقدار زیر رمپ را به ~۷ درجه (۰.۳ ثانیه)
-// می‌رساند. اگر موتور صدا داد یا استپ جا انداخت، همین عدد را کم کن.
-#define AXIS_X_ACCELERATION   6000   // steps/s²
-#define AXIS_X_HOMING_SPEED   900    // steps/s هنگام هوم (= 20°/s)
+#define AXIS_X_MAX_SPEED      3000   // steps/second  (= 67.5°/s, +50%)
+// شتاب: متناسب با سرعت (+50%) افزایش یافته تا زمان رمپ (~۰.۳ ثانیه) حفظ شود.
+// اگر موتور صدا داد یا استپ جا انداخت، همین عدد را کم کن.
+#define AXIS_X_ACCELERATION   9000   // steps/s²
+#define AXIS_X_HOMING_SPEED   1350   // steps/s هنگام هوم (= 30°/s)
 #define AXIS_X_BACKOFF        5200   // steps to back off after homing
 
 // ============================================
@@ -147,9 +146,9 @@
 #define AXIS_Y_MICROSTEP      16     // 1/16 microstepping
 #define AXIS_Y_GEAR_RATIO     6
 #define AXIS_Y_INVERT_DIR     true
-#define AXIS_Y_MAX_SPEED      2000   // steps/second  (= 37.5°/s)
-#define AXIS_Y_ACCELERATION   5000   // steps/s²  (رمپ ~۰.۳۳ ثانیه)
-#define AXIS_Y_HOMING_SPEED   900    // steps/s
+#define AXIS_Y_MAX_SPEED      3000   // steps/second  (= 56.25°/s, +50%)
+#define AXIS_Y_ACCELERATION   7500   // steps/s²  (رمپ ~۰.۳۳ ثانیه)
+#define AXIS_Y_HOMING_SPEED   1350   // steps/s
 #define AXIS_Y_BACKOFF        300
 
 // ============================================
@@ -164,9 +163,9 @@
 #define AXIS_Z_MICROSTEP      16
 #define AXIS_Z_GEAR_RATIO     8
 #define AXIS_Z_INVERT_DIR     true
-#define AXIS_Z_MAX_SPEED      1000   // steps/second  (= 14°/s)
-#define AXIS_Z_ACCELERATION   3000   // steps/s²  (رمپ ~۰.۲۲ ثانیه)
-#define AXIS_Z_HOMING_SPEED   600    // steps/s
+#define AXIS_Z_MAX_SPEED      1500   // steps/second  (= 21.1°/s, +50%)
+#define AXIS_Z_ACCELERATION   4500   // steps/s²  (رمپ ~۰.۲۲ ثانیه)
+#define AXIS_Z_HOMING_SPEED   900    // steps/s
 #define AXIS_Z_BACKOFF        200
 
 // ============================================
@@ -181,9 +180,9 @@
 #define AXIS_A_MICROSTEP      16
 #define AXIS_A_GEAR_RATIO     3
 #define AXIS_A_INVERT_DIR     true
-#define AXIS_A_MAX_SPEED      1000   // steps/second  (= 37.5°/s)
-#define AXIS_A_ACCELERATION   4000   // steps/s²  (رمپ ~۰.۱۶ ثانیه)
-#define AXIS_A_HOMING_SPEED   700    // steps/s
+#define AXIS_A_MAX_SPEED      1500   // steps/second  (= 56.25°/s, +50%)
+#define AXIS_A_ACCELERATION   6000   // steps/s²  (رمپ ~۰.۱۶ ثانیه)
+#define AXIS_A_HOMING_SPEED   1050   // steps/s
 #define AXIS_A_BACKOFF        3000
 
 // ============================================
@@ -198,9 +197,9 @@
 #define AXIS_B_MICROSTEP      16
 #define AXIS_B_GEAR_RATIO     2.5
 #define AXIS_B_INVERT_DIR     true
-#define AXIS_B_MAX_SPEED      1000   // steps/second  (= 45°/s)
-#define AXIS_B_ACCELERATION   4000   // steps/s²  (رمپ ~۰.۱۶ ثانیه)
-#define AXIS_B_HOMING_SPEED   700    // steps/s
+#define AXIS_B_MAX_SPEED      1500   // steps/second  (= 67.5°/s, +50%)
+#define AXIS_B_ACCELERATION   6000   // steps/s²  (رمپ ~۰.۱۶ ثانیه)
+#define AXIS_B_HOMING_SPEED   1050   // steps/s
 #define AXIS_B_BACKOFF        200
 
 // ============================================

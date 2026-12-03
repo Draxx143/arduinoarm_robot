@@ -373,8 +373,15 @@ uint16_t Axis::intervalTicks(float speed, float minSpeed, float maxSpeed) {
     if (speed > maxSpeed) speed = maxSpeed;
     if (speed < 1.0f)     speed = 1.0f;
 
-    // همان قاعده‌ی speedToTicks (نگاه نک. توضیح آنجا)
-    return speedToTicks((uint32_t)(speed + 0.5f));
+    // همان قاعده‌ی speedToTicks، به اضافه‌ی تضمین ایمنی سقف سرعت:
+    // نرخ واقعی استپ (STEP_TICK_FREQ / ticks) هرگز نباید از maxSpeed رد شود
+    // (مثلاً برای maxSpeed=1500، ۱۳ تیک می‌شود 1538 steps/s -> باید ۱۴ تیک شود).
+    uint16_t ticks = speedToTicks((uint32_t)(speed + 0.5f));
+    uint32_t maxSp = (uint32_t)(maxSpeed + 0.5f);
+    if (maxSp >= 1 && ticks > 0 && ((uint32_t)STEP_TICK_FREQ / ticks) > maxSp) {
+        ticks++;
+    }
+    return ticks;
 }
 
 void Axis::buildProfile(uint32_t startSpeed, uint32_t totalSteps, uint32_t maxSpeed) {
