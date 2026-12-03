@@ -12,7 +12,7 @@ const FW = {
   BAUD: 115200,
 
   /* v1.0.44: فریم‌ور با بافر سریال ۲۵۶ بایتی غیرمسدودساز، CRC-8، ACK و گاردهای ایمنی */
-  EXPECTED_FW: "1.0.47",
+  EXPECTED_FW: "1.0.48",
 
   /* CRC-8-ATM (poly=0x07, init=0x00) — دقیقاً هم‌ارز serialCrc8() در فریم‌ور */
   crc8(str) {
@@ -249,6 +249,7 @@ const Cmd = {
   stopDemo: () => "stopdemo",
   stop: () => "stop",
   moveAll: (deg5) => `moveall ${deg5.map((d) => Fmt.num(d)).join(" ")}`,
+  follow: (n, deg) => `follow ${n} ${Math.round(deg * 1e6) / 1e6}`,
   deg: (n, deg) => `deg ${n} ${Fmt.num(deg)}`,
   move: (n, steps) => `move ${n} ${steps}`,
   /* gripper: "grip <deg>" in degrees (RC servo on pin 19) */
@@ -396,10 +397,10 @@ const Parse = {
     }
     if ((m = t.match(this.RX_POS))) {
       const deg = m.slice(1, 6).map(Number);
-      return deg.every(Number.isFinite) ? { type: "pos", deg } : null;;
+      return deg.every(Number.isFinite) ? { type: "pos", deg } : null;
     }
     if ((m = t.match(this.RX_GRIP))) {
-      return Number.isFinite(+m[1]) ? { type: "grip", deg: +m[1] } : null;;
+      return Number.isFinite(+m[1]) ? { type: "grip", deg: +m[1] } : null;
     }
     if ((m = t.match(this.RX_FW))) return { type: "fw", version: m[1] };
     if ((m = t.match(this.RX_FW_BANNER))) return { type: "fw", version: m[1] };
@@ -464,6 +465,7 @@ const COMMAND_REF = [
   { cmd: "stopdemo", args: "", desc: "Stop the demo loop", cat: "Motion" },
   { cmd: "stop", args: "", desc: "Controlled stop (motors stay energized)", cat: "Motion" },
   { cmd: "moveall", args: "<d1>..<d5>", desc: "Move all 5 axes simultaneously (degrees)", cat: "Motion" },
+  { cmd: "follow", args: "<axis> <deg>", desc: "Smooth live target update (homed joint; FOLLOW-capable firmware)", cat: "Motion" },
   { cmd: "deg", args: "<axis> <deg>", desc: "Move one axis to an angle", cat: "Motion" },
   { cmd: "move", args: "<axis> <steps>", desc: "Move one axis by step count", cat: "Motion" },
   { cmd: "grip", args: "<deg>", desc: "Move the gripper to an angle in degrees (RC servo on pin 19)", cat: "Gripper" },

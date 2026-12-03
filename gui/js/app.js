@@ -245,6 +245,7 @@ function send(text, opts = {}) {
   if (!text) return false;
   const clean = String(text).trim();
   if (!clean) return false;
+  if (!opts._liveJoint && /^(?:stop|estop|home|disable|sleep|reset|abort|clearstate|move|deg|follow|moveall|ik|demo|play|loadpos|traj)(?:\s|$)/i.test(clean)) cancelLiveJointSends();
   /* auto = پرسش خودکار (poll). کنسول و فید را شلوغ نکند و وقتی وصل نیست
      بی‌صدا رد شود — وگرنه هر ۳۳۰ms یک خط «» pos» و یک هشدار می‌آمد. */
   const auto = !!opts.auto;
@@ -1214,25 +1215,48 @@ function sendJointLive(i, v) {
   if (pr.fired) return;
   pr.fired = true;
   pr.sent = v;
-  sendJoint(i, v);
+  sendJointTarget(i, v);
   pr.t = setTimeout(() => {
     const val = pr.last, sent = pr.sent;
     pr.t = null; pr.fired = false; pr.last = 0; pr.sent = null;
     _jtPending[i] = null;
-    if (val !== sent) sendJoint(i, val);
+    if (val !== sent) sendJointTarget(i, val);
   }, 160);
 }
 
-function sendJoint(i, v) {
+// Input sampling/coalescing is unchanged. New firmware handles trajectory
+// continuity; old firmware is never sent an unsupported command.
+function cancelLiveJointSends() {
+  for (const k in _jtPending) {
+    const pending = _jtPending[k];
+    if (pending && pending.t) clearTimeout(pending.t);
+    _jtPending[k] = null;
+  }
+}
+
+function sendJointTarget(i, v) {
+  const degrees = S.degMode ? v : Kin.stepsToDeg(i, v);
+  if (!Number.isFinite(degrees)) return;
+  if (S.mode === "serial" && S.caps && S.caps.has("FOLLOW")) {
+    const ax = FW.AXES[i];
+    if (degrees < ax.min || degrees > ax.max) return;
+    send(Cmd.follow(i + 1, degrees), { _liveJoint: true });
+  } else {
+    sendJoint(i, v, true);
+  }
+}
+
+function sendJoint(i, v, live = false) {
+  if (!live) cancelLiveJointSends();
   if (S.degMode) {
     const ax = FW.AXES[i];
     if (v < ax.min || v > ax.max) {
       toast(`محدوده محور ${i + 1}: ${ax.min}° تا ${ax.max}°`, "err");
       return;
     }
-    send(Cmd.deg(i + 1, v));
+    send(Cmd.deg(i + 1, v), { _liveJoint: live });
   } else {
-    send(Cmd.move(i + 1, Math.round(v)));
+    send(Cmd.move(i + 1, Math.round(v)), { _liveJoint: live });
   }
   viz.setTargets(S.targets);
 }
@@ -1732,7 +1756,7 @@ function bindActions() {
   $("qaListPos").onclick = () => send(Cmd.listPos());
 
   /* حرکت */
-  $("swDegMode").onchange = () => { S.degMode = $("swDegMode").checked; rebuildJointsMode(); };
+  $("swDegMode").onchange = () => { cancelLiveJointSends(); S.degMode = $("swDegMode").checked; rebuildJointsMode(); };
   $("btnMoveAll").onclick = () => { const v = readMoveAll(); if (v) goMoveAll(v); };
   $("btnGoHomePose").onclick = () => { FW.DEMO_MOVES[0].angles.forEach((v, i) => ($("ma" + i).value = v)); goMoveAll([0, 0, 0, 0, 0]); };
   $("btnApplyPreset").onclick = () => {
@@ -1964,6 +1988,9 @@ function updateHud() {
 function init() {
   if (window.__armPanelInit) return; /* گارد اجرای دوباره */
   window.__armPanelInit = true;
+  $("swLive").addEventListener("change", () => {
+    if (!$("swLive").checked) cancelLiveJointSends();
+  });
   showVersion();
   buildAxisCards();
   gotoInit();

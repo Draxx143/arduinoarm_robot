@@ -193,6 +193,41 @@ async function testSimAndProtocol(label, fwFile, simFile) {
   ok(rx.some((l) => l.includes("!! CRC_ERR")), `${label}: SimFirmware rejects bad CRC with !! CRC_ERR`);
 }
 
+async function testLiveFollow(w, label) {
+  const saved = w.eval("({mode:S.mode,caps:S.caps,crc:S.crcCapable,deg:S.degMode,write:S.serial.write,live:document.getElementById('swLive').checked})");
+  w.__followWrites = [];
+  w.eval("S.mode='serial'; S.caps=new Set(['FOLLOW']); S.crcCapable=false; S.degMode=true; S.serial.write=async function(line){window.__followWrites.push(line);return true;};");
+  const live = w.document.getElementById("swLive");
+  live.checked = true;
+  const slider = w.document.getElementById("jSlider0");
+  const input = (value) => { slider.value = String(value); slider.dispatchEvent(new w.Event('input', {bubbles:true})); };
+  const follows = () => w.__followWrites.filter(line => /^follow /.test(line));
+  input(10);
+  ok(follows().length === 1 && /^follow 1 10$/.test(follows()[0]), `${label}: first input sends FOLLOW immediately, without waiting for release`);
+  input(20); input(30);
+  ok(Math.abs(w.eval("S.targets[0]") - 30) < 0.01, `${label}: every slider input updates target immediately`);
+  await sleep(190);
+  ok(follows().length === 2 && follows()[1] === 'follow 1 30', `${label}: unchanged 160ms coalescer transmits newest target (not old positions)`);
+  input(40); input(50);
+  w.eval("send('stop')");
+  const afterStop = follows().length;
+  await sleep(190);
+  ok(follows().length === afterStop, `${label}: STOP drops unsent trailing live targets`);
+  input(60); input(70);
+  live.checked = false; live.dispatchEvent(new w.Event('change'));
+  const afterOff = follows().length;
+  await sleep(190);
+  ok(follows().length === afterOff, `${label}: turning live follow off drops pending targets`);
+  w.eval("S.degMode=false; sendJointTarget(0,500)");
+  const stepAngle = Number(follows().slice(-1)[0].split(' ')[2]);
+  ok(Math.abs(w.eval(`Kin.degToSteps(0,${stepAngle})`) - 500) < 0.01, `${label}: steps-mode target is converted without tenth-degree rounding loss`);
+  w.eval("S.caps=null; S.degMode=true; sendJointTarget(0,10)");
+  ok(w.__followWrites.some(line => /^deg 1 10$/.test(line)), `${label}: firmware without FOLLOW receives legacy deg, never unsupported follow`);
+  w.eval("cancelLiveJointSends()");
+  w.__savedFollow = saved;
+  w.eval("S.mode=window.__savedFollow.mode; S.caps=window.__savedFollow.caps; S.crcCapable=window.__savedFollow.crc; S.degMode=window.__savedFollow.deg; S.serial.write=window.__savedFollow.write; document.getElementById('swLive').checked=window.__savedFollow.live;");
+}
+
 async function testDomScenarios(JSDOM, VirtualConsole, port) {
   async function openPage(page, beforeFn) {
     const vc = new VirtualConsole();
@@ -242,7 +277,7 @@ async function testDomScenarios(JSDOM, VirtualConsole, port) {
             ctrl = c;
             setTimeout(() => {
               c.enqueue(new TextEncoder().encode(
-                "AXIS-5 Firmware v1.0.47\n" +
+                "AXIS-5 Firmware v1.0.48\n" +
                 "Caps: CRC8,ACK,POS,GRIP,NVM\n" +
                 ">> NVM: restored (EEPROM, homed=5/5)\n" +
                 ">> POS 25.0,30.0,20.0,-15.0,40.0\n" +
@@ -290,6 +325,8 @@ async function testDomScenarios(JSDOM, VirtualConsole, port) {
     const rc2 = getRenderCount();
     ok(rc2 - rc1 <= 2, `Web GUI: ArmViz skips redundant canvas redraws when stationary (renders=${rc2 - rc1})`);
 
+    await testLiveFollow(w, "Web GUI");
+
     /* ACK button toggle in simulator */
     doc.getElementById("btnAck").click();
     await sleep(80);
@@ -298,7 +335,7 @@ async function testDomScenarios(JSDOM, VirtualConsole, port) {
     await sleep(80);
     ok(w.eval("S.ackOn === false && S.sim.ackMode === false"), "Web GUI: btnAck disables ACK mode cleanly");
 
-    /* Connect Web Serial v1.0.47 -> verify Caps + NVM restore keeps READY + pose without re-homing */
+    /* Connect Web Serial v1.0.48 -> verify Caps + NVM restore keeps READY + pose without re-homing */
     w.eval("stopSim()");
     await w.eval("toggleSerial()");
     await sleep(250);
@@ -380,6 +417,7 @@ async function testDomScenarios(JSDOM, VirtualConsole, port) {
     const w = dom.window;
     const doc = w.document;
 
+    await testLiveFollow(w, "Desktop App");
     await w.eval("connectSystemPort('/dev/ttyUSB0')");
     await sleep(300);
     ok(w.eval("S.mode === 'serial' && S.legacyFw === true && S.crcCapable === false"),

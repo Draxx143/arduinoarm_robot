@@ -53,6 +53,10 @@ Axis::Axis(uint8_t stepPin, uint8_t dirPin, uint8_t enablePin,
       _gearRatio(gearRatio), _backoff(backoff),
       _softMin(softMin), _softMax(softMax) {
 
+    _following = false;
+    _followFraction = _followIncrement = _followWatchdog = 0;
+    _followVelocity = 0;
+    _followAt = 0;
     _baseMaxSpeed     = maxSpeed;
     _baseAcceleration = acceleration;
     _speedScale       = (float)SPEED_SCALE_PERCENT / 100.0f;
@@ -293,6 +297,8 @@ void Axis::streamTo(int32_t targetPosition) {
 
     uint8_t sreg = SREG;
     cli();
+    _following = false;
+    _followIncrement = 0;
     _targetPosition = targetPosition;
 
     if (delta == 0) {
@@ -313,6 +319,103 @@ void Axis::streamTo(int32_t targetPosition) {
     _moving         = true;
     _active         = true;
     SREG = sreg;
+}
+
+// Live retargeting must NOT call planMove(): it stops the pulse engine,
+// rebuilds 128 ramp entries, and can flip DIR while still at cruising speed.
+bool Axis::followTo(int32_t target) {
+    if (!_enabled || !_homed || _homing || _emergencyStop ||
+        target < _softMin || target > _softMax) return false;
+    const float initialVelocity = _active ? (float)_dirSign * getCurrentSpeed() : 0;
+    const unsigned long now = millis();
+    uint8_t sreg = SREG;
+    cli();
+    if (!_following) {
+        _followVelocity = initialVelocity;
+        _followFraction = 0;
+        _followIncrement = 0;
+        _followAt = now;
+        _followWatchdog = 50;
+        _following = true;
+        _phase = PHASE_FOLLOW;
+    }
+    _targetPosition = target;
+    _moving = true; // controller will publish the first pulse rate in <=10ms
+    _active = true;
+    SREG = sreg;
+    return true;
+}
+
+void Axis::updateFollow() {
+    if (!_following) return;
+    if (!_enabled || !_homed || _homing || _emergencyStop) { stop(); return; }
+    const unsigned long now = millis();
+    unsigned long elapsed = now - _followAt;
+    if (elapsed < 10UL) return;
+    _followAt = now;
+    // A delayed foreground pass must never apply one huge velocity jump.
+    if (elapsed > 10UL) elapsed = 10UL;
+    const float dt = (float)elapsed * 0.001f;
+    const int32_t pos = getCurrentPosition();
+    const int32_t goal = getTargetPosition();
+    const float distance = (float)(goal - pos);
+    const float acc = (float)_acceleration;
+    const float dv = acc * dt;
+    // Include a controller-latency margin in the stopping envelope. Respect
+    // both the requested goal and available travel towards either soft limit.
+    float brakeDistance = fabsf(distance);
+    const int8_t travelDir = _followVelocity < 0 ? -1 : _followVelocity > 0 ? 1 : distance < 0 ? -1 : 1;
+    const float room = (float)(travelDir > 0 ? _softMax - pos : pos - _softMin);
+    if (room < brakeDistance) brakeDistance = room;
+    const float margin = acc * 0.020f;
+    float allowed = sqrtf(margin * margin + 2.0f * acc * brakeDistance) - margin;
+    if (allowed > (float)_maxSpeed) allowed = (float)_maxSpeed;
+    float want = distance > 0 ? allowed : distance < 0 ? -allowed : 0;
+    const float oldV = _followVelocity;
+    // First brake to zero, then reverse on a later control pass. Never reuse
+    // the unsigned cruising speed in the opposite direction.
+    if (oldV * want < 0) want = 0;
+    float change = want - oldV;
+    if (change > dv) change = dv;
+    if (change < -dv) change = -dv;
+    const float velocity = oldV + change;
+    if (distance == 0 && fabsf(velocity) < 1.0f) { stop(); return; }
+    _followVelocity = velocity;
+    const int8_t dir = velocity < 0 ? -1 : 1;
+    float magnitude = fabsf(velocity);
+    uint16_t inc = (uint16_t)(magnitude * (65536.0f / (float)STEP_TICK_FREQ));
+    if (magnitude > 0 && inc == 0) inc = 1;
+    uint16_t interval = magnitude >= 1 ? speedToTicks((uint32_t)(magnitude + 0.5f)) : 0;
+    uint8_t sreg = SREG;
+    cli();
+    // An E-STOP may have arrived while the floating point math ran.
+    if (!_following || _emergencyStop || !_enabled) { SREG = sreg; return; }
+    if (inc && _dirSign != dir) {
+        _followFraction = 0;
+        setMoveDirection(dir);
+    }
+    _followIncrement = inc;
+    _followWatchdog = 50;
+    _interval = interval; // status only; fractional stepping sets the rate
+    _phase = PHASE_FOLLOW;
+    _active = _moving = true;
+    SREG = sreg;
+}
+
+bool Axis::followTick() {
+    const uint32_t sum = (uint32_t)_followFraction + _followIncrement;
+    _followFraction = (uint16_t)sum;
+    if (sum < 65536UL) return false;
+    // Last-line hard travel bound even if foreground/serial is delayed.
+    if ((_dirSign > 0 && _currentPosition >= _softMax) ||
+        (_dirSign < 0 && _currentPosition <= _softMin)) {
+        _following = false;
+        finishMove();
+        return false;
+    }
+    *_stepPort |= _stepMask;
+    _currentPosition += _dirSign;
+    return true;
 }
 
 void Axis::planMove(int32_t target, uint32_t vmax) {
@@ -352,6 +455,9 @@ void Axis::planMove(int32_t target, uint32_t vmax) {
 void Axis::stop() {
     uint8_t sreg = SREG;
     cli();
+    _following = false;
+    _followIncrement = 0;
+    _followVelocity = 0;
     _active         = false;
     _moving         = false;
     _homing         = false;
@@ -902,6 +1008,7 @@ void Axis::setPosition(int32_t position) {
 }
 
 void Axis::restoreState(int32_t position, bool homed) {
+    stop();
     if (position < _softMin) position = _softMin;
     if (position > _softMax) position = _softMax;
     // ایمنی سخت‌افزاری: اگر هنگام بوت سوئیچ endstop واقعاً فشرده است،

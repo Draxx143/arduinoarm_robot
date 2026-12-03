@@ -40,3 +40,20 @@ not an exhaustive worst-case proof for arbitrary runtime speed settings.
 The native tests still verify step counts, endstops, homing, limits,
 retargeting and quantized ramp timing. Actual hardware validation remains
 necessary, especially with high custom speeds and simultaneous servo loads.
+
+## Live-follow regression (v1.0.48)
+
+The script now compiles/runs both `normal` and `follow` scenarios. The latter
+services five real foreground `updateFollow()` controllers every 10ms, sets
+five 2000-step targets and measures their cost separately from the real Timer1
+ISR. The harness advances `timer0_millis` explicitly; it still does not model
+UART interrupts, power electronics, or all foreground tasks. The supervisor
+runs the actual 1kHz live watchdog from MotorController, not a fake test stop.
+
+On the same ATmega1280 / GCC7.3 setup, the updated normal scenario's peak
+500-tick mean was about **67.2%** of the ISR budget. The follow scenario was
+about **59.7%**, with **69.5% average CPU** for ISR plus all five foreground
+controllers. These supersede the v1.0.47 numbers for the current sources.
+The combined-work assertion reserves at least 15% average CPU in this scenario;
+the ISR-only sustained reserve remains 30%. High custom profiles and real
+Mega2560 hardware still need separate validation.

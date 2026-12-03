@@ -12,7 +12,7 @@ const FW = {
   BAUD: 115200,
 
   /* v1.0.44: فریم‌ور با بافر سریال ۲۵۶ بایتی غیرمسدودساز، CRC-8، ACK و گاردهای ایمنی */
-  EXPECTED_FW: "1.0.47",
+  EXPECTED_FW: "1.0.48",
 
   /* CRC-8-ATM (poly=0x07, init=0x00) — دقیقاً هم‌ارز serialCrc8() در فریم‌ور */
   crc8(str) {
@@ -256,6 +256,7 @@ const Cmd = {
   stopDemo: () => "stopdemo",
   stop: () => "stop",
   moveAll: (deg5) => `moveall ${deg5.map((d) =>Fmt.num(d)).join(" ")}`,
+  follow: (n, deg) => `follow ${n} ${Math.round(deg * 1e6) / 1e6}`,
   deg: (n, deg) => `deg ${n} ${Fmt.num(deg)}`,
   move: (n, steps) => `move ${n} ${steps}`,
   /* پنجه: «grip <deg>» — درجه (سرووی RC روی پین ۱۹) */
@@ -470,6 +471,7 @@ const COMMAND_REF = [
   { cmd: "stopdemo", args: "", desc: "توقف دمو", cat: "حرکت", chip: true },
   { cmd: "stop", args: "", desc: "توقف حرکت (برق موتورها وصل می‌ماند)", cat: "حرکت", chip: true },
   { cmd: "moveall", args: "<d1>..<d5>", desc: "حرکت همزمان هر ۵ محور با زاویه (درجه)", cat: "حرکت", chip: false },
+  { cmd: "follow", args: "<axis> <deg>", desc: "Smooth live target update (homed joint; FOLLOW-capable firmware)", cat: "Motion" },
   { cmd: "deg", args: "<axis> <deg>", desc: "حرکت یک محور با زاویه درجه", cat: "حرکت", chip: false },
   { cmd: "move", args: "<axis> <steps>", desc: "حرکت یک محور با تعداد استپ", cat: "حرکت", chip: false },
   { cmd: "grip", args: "<deg>", desc: "حرکت پنجه به زاویه‌ی درجه (سروو روی پین ۱۹)", cat: "پنجه", chip: false },

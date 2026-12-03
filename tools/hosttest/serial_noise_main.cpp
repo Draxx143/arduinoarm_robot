@@ -108,7 +108,7 @@ static std::string feedAndRun(const char* data, size_t len, int ticks = 200) {
 }
 
 int main() {
-    fprintf(stderr, "=== Firmware v1.0.47 Serial Noise, CRC-8, ACK, NVM Persistence & Safety Tests ===\n");
+    fprintf(stderr, "=== Firmware v1.0.48 Serial Noise, CRC-8, ACK, NVM Persistence & Safety Tests ===\n");
 
     std::string bootOut;
     {
@@ -116,8 +116,8 @@ int main() {
         setup();
         bootOut = cap.finish();
     }
-    check(bootOut.find("AXIS-5 Firmware v1.0.47") != std::string::npos,
-          "Boot banner reports v1.0.47");
+    check(bootOut.find("AXIS-5 Firmware v1.0.48") != std::string::npos,
+          "Boot banner reports v1.0.48");
     check(bootOut.find("Caps: CRC8,ACK,POS,GRIP,NVM") != std::string::npos,
           "Boot banner advertises Caps: CRC8,ACK,POS,GRIP,NVM");
 
@@ -397,6 +397,36 @@ int main() {
         { CaptureStdout cap; setup(); boot = cap.finish(); }
         check(boot.find(">> NVM: restored") == std::string::npos && !globalController->allHomed(),
               "Immediate reset during re-homing does not resurrect stale homed RAM state");
+    }
+
+    // FOLLOW serial contract: strict finite parsing, CRC, guards and STOP.
+    {
+        Axis* a = globalController->getAxis(0);
+        std::string rejected = feedAndRun("follow 1 20\n", 12, 0);
+        check(rejected.find("requires a homed") != std::string::npos && !a->isFollowing(),
+              "FOLLOW rejects unhomed joint through serial handler");
+        a->restoreState(0, true);
+        const char* invalid[] = {"follow 0 20\n", "follow 6 20\n", "follow 1 nan\n", "follow 1 inf\n",
+                                 "follow 1 20junk\n", "follow 1 999\n", "follow 1 20 30\n", "follow 1.5 20\n"};
+        bool invalidRejected = true;
+        for (const char* cmd : invalid) {
+            feedAndRun(cmd, strlen(cmd), 0);
+            if (a->isFollowing() || a->getTargetPosition() != 0) invalidRejected = false;
+        }
+        check(invalidRejected, "FOLLOW rejects invalid axis, nonfinite, out-of-range and trailing tokens");
+        std::string framed = frameCmd("follow 1 25");
+        std::string accepted = feedAndRun(framed.c_str(), framed.size(), 200);
+        check(accepted.find("CRC_ERR") == std::string::npos && a->isFollowing() &&
+              labs(a->getTargetPosition() - lroundf(25.0f * a->getStepsPerDegree())) <= 1,
+              "CRC-framed FOLLOW sets latest target without old ramp command");
+        feedAndRun("follow 1 110\n", 13, 0);
+        check(a->getTargetPosition() == a->getSoftMax(), "FOLLOW accepts degree endpoint without one-step rounding overflow");
+        feedAndRun("stop\n", 5, 200);
+        check(!a->isFollowing(), "Serial STOP cancels FOLLOW mode");
+        feedAndRun("estop\n", 6, 0);
+        feedAndRun("follow 1 30\n", 12, 0);
+        check(!a->isFollowing(), "Serial E-STOP blocks FOLLOW target");
+        feedAndRun("reset\n", 6, 0);
     }
 
     fprintf(stderr, "\n#  نتیجه: %d PASS / %d FAIL\n", g_pass, g_fail);

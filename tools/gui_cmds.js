@@ -33,6 +33,7 @@ const SAMPLES = {
   disableAxis: [2],
   moveAll:     [[10, 20, 10, 0, 0]],
   deg:         [1, 45],
+  follow:      [1, 45],
   move:        [1, 500],
   grip:        [45],
   savePos:     [0],

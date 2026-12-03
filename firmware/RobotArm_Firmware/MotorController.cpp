@@ -127,15 +127,16 @@ void MotorController::update() {
         if (!_anyActive) return;
     }
 
-    #ifdef EMERGENCY_STOP_PIN
-    // بررسی استپ اضطراری با نرخ CONTROL_LOOP_FREQ (نه هر تیک) تا ISR سبک بماند
+    // E-STOP and live-controller watchdog share the existing 1kHz divider.
     if (++_estopDiv >= TICKS_PER_CONTROL) {
         _estopDiv = 0;
+        #ifdef EMERGENCY_STOP_PIN
         if (_estopReg && ((*_estopReg & _estopMask) == 0)) {
             emergencyStop();
         }
+        #endif
+        for (uint8_t i = 0; i < NUM_AXES; i++) _axes[i]->superviseFollow();
     }
-    #endif
 
     // A bitmask avoids a ten-byte stack array and pointer shuffling in the
     // high-frequency hot path. No heap, floating point or serial calls in this ISR.

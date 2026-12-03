@@ -34,6 +34,7 @@
 #include "EnergyManager.h"
 #include "Gripper.h"
 #include "StateStore.h"
+#include <math.h>
 
 // Global objects
 MotorController* motorController = nullptr;
@@ -165,7 +166,7 @@ void setup() {
     Serial.println(F("======================================"));
     Serial.println(F("5 DOF Robot Arm - TEST MODE (No ROS)"));
     Serial.println(F("AXIS-5 Firmware v" FIRMWARE_VERSION));
-    Serial.println(F("Caps: CRC8,ACK,POS,GRIP,NVM"));
+    Serial.println(F("Caps: CRC8,ACK,POS,GRIP,NVM,FOLLOW"));
     Serial.println(F("======================================"));
 
     pinMode(STATUS_LED_PIN, OUTPUT);
@@ -210,6 +211,7 @@ void setup() {
     Serial.println(F("  status, speeds       - Show status"));
     Serial.println(F("  enable/disable       - Motor control"));
     Serial.println(F("  move/deg/moveall     - Movement"));
+    Serial.println(F("  follow <axis> <deg>  - Smooth live slider target"));
     Serial.println(F("  grip <deg>/open/close - Gripper servo (pin 19)"));
     Serial.println(F("  ack [on|off]         - Command ACK confirmations"));
     Serial.println(F("  savestate/clearstate - Persistent board memory"));
@@ -258,6 +260,7 @@ void loop() {
     updateSystemState();
     updateHeartbeat();
     handleSerialCommands();
+    for (uint8_t i = 0; i < NUM_AXES; i++) motorController->getAxis(i)->updateFollow();
     executeDemo();
     timerManager.update();
     teachMode.update();
@@ -358,6 +361,11 @@ void updateHeartbeat() {
 //    (سازگار ۱۰۰٪ با دستورات متنی ساده در Serial Monitor و فریم‌ور قدیمی)
 // ---------------------------------------------------------------------
 void pumpSerialRx() {
+    // Long status/help replies already yield here between printed sections.
+    // Service live control too, so normal TX cannot starve its 10ms updates.
+    if (motorController) {
+        for (uint8_t i = 0; i < NUM_AXES; i++) motorController->getAxis(i)->updateFollow();
+    }
     while (Serial.available() > 0) {
         uint16_t next = (uint16_t)((serialRxHead + 1U) % SERIAL_RX_FIFO_SIZE);
         if (next == serialRxTail) {
@@ -520,6 +528,9 @@ void handleSerialCommands() {
 }
 
 void executeSerialCommand(String command) {
+    if (motorController) {
+        for (uint8_t i = 0; i < NUM_AXES; i++) motorController->getAxis(i)->updateFollow();
+    }
     command.trim();
     if (command.length() == 0) return;
 
@@ -671,6 +682,12 @@ void executeSerialCommand(String command) {
     }
     else if (command == F("moveall")) {
         Serial.println(F("Format: moveall <d1> <d2> <d3> <d4> <d5>"));
+    }
+    else if (command.startsWith(F("follow "))) {
+        handleFollowCommand(command);
+    }
+    else if (command == F("follow")) {
+        Serial.println(F("Format: follow <axis 1-5> <degrees>"));
     }
     else if (command.startsWith(F("deg "))) {
         demoRunning = false;
@@ -969,6 +986,7 @@ void printUsage() {
     Serial.println(F("=== Commands ==="));
     Serial.println(F("  home / home <1-5> / abort / homeorder <j1..j5>"));
     Serial.println(F("  move <ax> <steps> / deg <ax> <deg> / moveall <d1..d5>"));
+    Serial.println(F("  follow <ax> <deg> - smooth live target (homed axis)"));
     Serial.println(F("  grip <deg> / open / close"));
     Serial.println(F("  traj line <d1..d5> <ms> / traj stop"));
     Serial.println(F("  speed <pct> / profile slow|normal|fast / speeds"));
@@ -1023,7 +1041,7 @@ void printStatus() {
 
     // نسخه‌ی فریم‌ور و قابلیت‌های پروتکل در هر بلوکِ status
     Serial.println(F("FW: v" FIRMWARE_VERSION));
-    Serial.println(F("Caps: CRC8,ACK,POS,GRIP,NVM"));
+    Serial.println(F("Caps: CRC8,ACK,POS,GRIP,NVM,FOLLOW"));
     Serial.println(ackMode ? F("Ack: ON") : F("Ack: OFF"));
     pumpSerialRx();
 
@@ -1136,6 +1154,42 @@ void handleMoveCommand(String command) {
     motorController->moveTo(axis, steps);
     Serial.print(F("Moving axis ")); Serial.print(axis + 1);
     Serial.print(F(" to ")); Serial.print(steps); Serial.println(F(" steps"));
+}
+
+// FOLLOW is an explicit capability: legacy boards keep using deg/move.
+void handleFollowCommand(String command) {
+    char args[SERIAL_LINE_MAX];
+    strncpy(args, command.c_str() + 7, sizeof(args) - 1);
+    args[sizeof(args) - 1] = '\0';
+    char* end = nullptr;
+    long axis = strtol(args, &end, 10);
+    if (end == args || (*end != ' ' && *end != '\t') || axis < 1 || axis > NUM_AXES) {
+        Serial.println(F("!! Format: follow <axis 1-5> <degrees>")); return;
+    }
+    char* value = end;
+    float degrees = (float)strtod(value, &end);
+    while (*end == ' ' || *end == '\t') end++;
+    if (end == value || *end || !isfinite(degrees) ||
+        degrees < AXIS_MIN_DEG[axis - 1] || degrees > AXIS_MAX_DEG[axis - 1]) {
+        Serial.println(F("!! Invalid follow angle")); return;
+    }
+    if (!motionGuardReady()) return;
+    Axis* a = motorController->getAxis((uint8_t)(axis - 1));
+    if (!a->isHomed() || !a->isEnabled()) {
+        Serial.println(F("!! Follow requires a homed, enabled axis")); return;
+    }
+    // One producer owns motion: prevent a running demo/trajectory/playback
+    // from overwriting the slider's target on the next foreground pass.
+    demoRunning = false;
+    if (trajectory.isActive()) trajectory.stop();
+    if (teachMode.isPlaying()) teachMode.stopPlayback();
+    // Config degree endpoints can be fractions of a step (e.g. X 110deg
+    // is 4888.89 steps, softMax is 4888). Round steps, then clamp that
+    // quantization error only; the degree range was already validated.
+    int32_t target = (int32_t)lroundf(degrees * DEG_TO_STEPS[axis - 1]);
+    if (target < a->getSoftMin()) target = a->getSoftMin();
+    if (target > a->getSoftMax()) target = a->getSoftMax();
+    a->followTo(target);
 }
 
 void handleDegCommand(String command) {

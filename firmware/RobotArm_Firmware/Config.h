@@ -16,7 +16,7 @@
 // پس EXPECTED_FW در gui/js/firmware.js و desktop-app/renderer/js/core.js باید
 // دقیقاً همین باشد — وگرنه GUI بی‌دلیل هشدار «فریم‌ور قدیمی» می‌دهد.
 // تستِ مرحله‌ی ۵ در tools/hosttest/run_tests.sh همین تطابق را چک می‌کند.
-#define FIRMWARE_VERSION "1.0.47"
+#define FIRMWARE_VERSION "1.0.48"
 
 // ظرفیت بافر حلقه‌ای دریافت سریال (در کنار بافر ۶۴ بایتی خود AVR)
 // تا موقع چاپ بلوک‌های بلند (status / speeds / help) هیچ بایتی از دست نرود

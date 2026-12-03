@@ -21,6 +21,7 @@ enum AxisPhase : uint8_t {
     PHASE_ACCEL,
     PHASE_CRUISE,
     PHASE_DECEL,
+    PHASE_FOLLOW,   // live position servo (not an encoder feedback loop)
     PHASE_STREAM    // حالت جریان پیوسته (trajectory) با سرعت ثابت
 };
 
@@ -75,6 +76,18 @@ public:
     // کوتاه‌ترین زمان ممکن برای رسیدن به هدف (میلی‌ثانیه)
     uint32_t minDurationMs(int32_t target) const;
     float estimateMoveSeconds(uint32_t dist, float vmax) const;
+    // Live position follower: target-only updates, signed acceleration-limited
+    // velocity control in foreground, fractional stepping in ISR.
+    bool followTo(int32_t targetPosition);
+    void updateFollow();
+    bool isFollowing() const { return _following; }
+    // Called from the existing 1kHz ISR supervisory divider, not every step tick.
+    inline void superviseFollow() {
+        if (_following && _followWatchdog && --_followWatchdog == 0) {
+            _following = false;
+            finishMove(); // bounded protective stop; never resume automatically
+        }
+    }
     void stop();                              // توقف فوری
 
     // ---- Homing ----
@@ -122,6 +135,7 @@ public:
     // five idle-between-step axes do not each pay a full tick() stack frame.
     inline bool tick() {
         if (!_active) return false;
+        if (_phase == PHASE_FOLLOW) return followTick();
         if (!_homing && _counter) { --_counter; return false; }
         return stepTick();
     }
@@ -141,6 +155,13 @@ public:
     void setEmergencyStop(bool enabled);
 
 private:
+    bool followTick();
+    volatile bool _following;
+    volatile uint16_t _followFraction;
+    volatile uint16_t _followIncrement;
+    volatile uint8_t _followWatchdog; // foreground must refresh within 50ms
+    float _followVelocity; // signed steps/s, foreground only
+    unsigned long _followAt;
     bool stepTick(); // slow path: a step is due, or homing needs supervision
     void planMove(int32_t target, uint32_t vmax);
     void buildProfile(uint32_t startSpeed, uint32_t totalSteps, uint32_t vmax);

@@ -104,7 +104,7 @@ async function main() {
     /* دست‌دادنِ بوت: «برد» بنر را می‌فرستد — حتی پیش از بالا آمدنِ پل، چون
      * بایت‌ها در بافرِ pty می‌مانند — پس R: باید بی‌درنگ بعد از پالس بیاید،
      * نه بعد از مهلتِ ۵ ثانیه. */
-    holder.send("SEND:AXIS-5 Firmware v1.0.47");
+    holder.send("SEND:AXIS-5 Firmware v1.0.48");
     const tOpen = Date.now();
     const openP = pybridge.openBridge({
       portPath: slave, baud: 115200, timeoutMs: 8000,
@@ -149,7 +149,7 @@ async function main() {
 
     // Physical hangup with NO pending writes: EOF on a VMIN=0 tty is not
     // enough to detect it; POLLHUP must close the reader exactly once.
-    holder.send("SEND:AXIS-5 Firmware v1.0.47");
+    holder.send("SEND:AXIS-5 Firmware v1.0.48");
     const unplugEvents = [];
     const unplug = await pybridge.openBridge({portPath: slave, baud: 115200,
       send: (ch, payload) => unplugEvents.push([ch, payload]), timeoutMs: 8000});

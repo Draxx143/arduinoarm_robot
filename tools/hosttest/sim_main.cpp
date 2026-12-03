@@ -88,6 +88,13 @@ static void isr_tick() {
     }
     updateEndstopModel();
     sim_micros += TICK_US;
+    // Foreground controller, not ISR: native harness advances it every 1ms.
+    if (g_tick % (STEP_TICK_FREQ / 1000) == 0) {
+        for (int i = 0; i < NUM_AXES; i++) {
+            globalController->getAxis(i)->superviseFollow();
+            globalController->getAxis(i)->updateFollow();
+        }
+    }
 }
 
 static void runTicks(uint64_t n) { for (uint64_t i = 0; i < n; i++) isr_tick(); }
@@ -807,6 +814,80 @@ int main() {
     }
 
     // ------------------------------------------------------------------
+    header("Live follower: retarget continuity, reversal braking, limits & cancellation");
+    freshStart();
+    Axis* live = globalController->getAxis(0);
+    check(!live->followTo(1000), "Live follow rejects an unhomed axis");
+    live->restoreState(0, true);
+    check(live->followTo(3500), "Homed/enabled joint accepts live target");
+    runTicks(STEP_TICK_FREQ / 2);
+    int32_t beforeLive = live->getCurrentPosition();
+    uint32_t speedLive = live->getCurrentSpeed();
+    check(beforeLive > 0 && speedLive > 1000, "Live follow accelerates from rest (not a position teleport)");
+    live->followTo(4000);
+    check(live->getCurrentSpeed() == speedLive && live->getCurrentPosition() == beforeLive,
+          "Retarget preserves pulse rate and actual position synchronously");
+    for (int n = 0; n < 30; n++) { live->followTo(4000); runTicks(STEP_TICK_FREQ / 1000); }
+    check(live->getCurrentSpeed() >= speedLive * 0.95,
+          "Repeated slider samples do not restart the ramp or reset speed");
+    const uint32_t reversingSpeed = live->getCurrentSpeed();
+    live->followTo(-1000);
+    int32_t previous = live->getCurrentPosition();
+    uint64_t reverseTick = 0;
+    for (uint64_t n = 1; n < STEP_TICK_FREQ; n++) {
+        isr_tick();
+        int32_t current = live->getCurrentPosition();
+        if (current < previous) { reverseTick = n; break; }
+        previous = current;
+    }
+    check(reverseTick > (uint64_t)((float)reversingSpeed / live->getAcceleration() * STEP_TICK_FREQ * 0.90f),
+          "Opposite target brakes to zero before the first reverse pulse");
+    runTicks(STEP_TICK_FREQ * 5);
+    printf("   follow final=%ld target=%ld following=%d speed=%lu\n", (long)live->getCurrentPosition(),
+           (long)live->getTargetPosition(), (int)live->isFollowing(), (unsigned long)live->getCurrentSpeed());
+    check(live->getCurrentPosition() == -1000 && !live->isMoving(), "Latest live target reached exactly and settled");
+    live->followTo(live->getSoftMax());
+    runTicks(STEP_TICK_FREQ * 6);
+    check(live->getCurrentPosition() == live->getSoftMax(), "Follower can reach the upper soft limit exactly");
+    live->followTo(0);
+    runTicks(STEP_TICK_FREQ * 4);
+    check(live->getCurrentPosition() == 0, "Follower can depart from the upper soft limit");
+    check(!live->followTo(live->getSoftMax() + 1), "Out-of-range live target rejected");
+    live->followTo(3000);
+    runTicks(STEP_TICK_FREQ / 10);
+    // Deliberately omit foreground servicing for 100ms (ISR-only execution).
+    for (uint32_t n = 0; n < STEP_TICK_FREQ / 10; n++) {
+        if (live->tick()) live->endPulse();
+        if (n % (STEP_TICK_FREQ / 1000) == 0) live->superviseFollow();
+        sim_micros += TICK_US;
+    }
+    check(!live->isFollowing() && !live->isMoving(), "Foreground stall triggers bounded 50ms live protective stop");
+    const int32_t stalledLive = live->getCurrentPosition();
+    runTicks(STEP_TICK_FREQ / 10);
+    check(live->getCurrentPosition() == stalledLive, "Foreground recovery cannot resume a timed-out follower automatically");
+    live->followTo(3000);
+    runTicks(STEP_TICK_FREQ / 10);
+    live->stop();
+    int32_t stoppedLive = live->getCurrentPosition();
+    runTicks(STEP_TICK_FREQ / 2);
+    check(!live->isFollowing() && live->getCurrentPosition() == stoppedLive,
+          "STOP cancels pending live motion permanently (no automatic restart)");
+    live->followTo(3000);
+    runTicks(STEP_TICK_FREQ / 10);
+    globalController->emergencyStop();
+    int32_t emergencyLive = live->getCurrentPosition();
+    runTicks(STEP_TICK_FREQ / 2);
+    check(!live->followTo(-1000) && !live->isFollowing() && live->getCurrentPosition() == emergencyLive,
+          "E-STOP overrides follower and rejects new live targets");
+    globalController->clearEmergencyStop();
+    live->followTo(3000);
+    runTicks(STEP_TICK_FREQ / 10);
+    globalController->disableAxis(0);
+    int32_t disabledLive = live->getCurrentPosition();
+    runTicks(STEP_TICK_FREQ / 2);
+    check(!live->followTo(0) && live->getCurrentPosition() == disabledLive,
+          "Disabled motor cannot be restarted by the live controller");
+
     printf("\n################################################################\n");
     printf("#  نتیجه: %d PASS / %d FAIL\n", g_pass, g_fail);
     printf("################################################################\n");
