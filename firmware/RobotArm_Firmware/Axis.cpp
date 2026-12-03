@@ -484,7 +484,7 @@ void Axis::buildProfile(uint32_t startSpeed, uint32_t totalSteps, uint32_t maxSp
 // ============================================
 // ISR — قلب موتور حرکت
 // ============================================
-bool Axis::tick() {
+bool Axis::stepTick() {
     if (!_active) return false;
 
     if (_homing) {
@@ -815,7 +815,11 @@ bool Axis::isAtTarget() const {
 }
 
 uint32_t Axis::getCurrentSpeed() const {
-    uint16_t iv = _interval;              // خواندن uint16 روی AVR اتمیک است
+    // AVR is 8-bit: a 16-bit read CAN tear when the step ISR changes it.
+    uint8_t sreg = SREG;
+    cli();
+    uint16_t iv = _interval;
+    SREG = sreg;
     if (iv == 0) return 0;
     return (uint32_t)STEP_TICK_FREQ / iv;
 }

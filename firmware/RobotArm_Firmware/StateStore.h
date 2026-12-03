@@ -45,7 +45,7 @@ public:
                              float* gripDegOut,
                              uint8_t* homedCountOut = nullptr);
 
-    // فراخوانی در هر دور loop(): به‌روزرسانی آنی .noinit SRAM و ذخیره‌ی
+    // فراخوانی در هر دور loop(): به‌روزرسانی دوره‌ای .noinit SRAM (اسماً هر ۱۰ms) و ذخیره‌ی
     // غیرمسدودکننده (۱ بایت در هر دور) در حلقه‌ی ۱۶ خانه‌ای EEPROM پس از توقف حرکت
     void update(MotorController* controller,
                 Gripper* gripper,

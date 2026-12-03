@@ -1377,7 +1377,7 @@ function bindLinkEvents(link) {
     addConsole("err", "!! " + m);
     if (/Errno 5|Input\/output error/i.test(String(m)) && !S._eioExplained) {
       S._eioExplained = true;
-      addConsole("warn", "!! [Errno 5] means the CH340 stopped answering — the board dropped OFF THE USB BUS. It is electrical, not software: EMI from the stepper wiring, a power dip, or a long/thin cable. The app now waits for it to come back by itself.");
+      addConsole("warn", "!! [Errno 5] is a serial I/O failure. It does not identify the cause: check firmware timing/reset, USB driver, power and wiring. The app waits for reconnection.");
       addConsole("warn", "   → confirm with: sudo dmesg | tail -30   (look for 'disabled by hub (EMI?), re-enabling' or repeated 'USB disconnect')");
     }
     toast(m, "err");

@@ -104,7 +104,7 @@ async function main() {
     /* دست‌دادنِ بوت: «برد» بنر را می‌فرستد — حتی پیش از بالا آمدنِ پل، چون
      * بایت‌ها در بافرِ pty می‌مانند — پس R: باید بی‌درنگ بعد از پالس بیاید،
      * نه بعد از مهلتِ ۵ ثانیه. */
-    holder.send("SEND:AXIS-5 Firmware v1.0.46");
+    holder.send("SEND:AXIS-5 Firmware v1.0.47");
     const tOpen = Date.now();
     const openP = pybridge.openBridge({
       portPath: slave, baud: 115200, timeoutMs: 8000,
@@ -146,6 +146,20 @@ async function main() {
     await sleep(1000);
     ok(!pybridge.has(res.id), "بعد از closeSession نشست پاک شد (پورت آزاد)");
     ok(pybridge.writeTo(res.id, "x").err === "port not open", "نوشتن روی نشستِ بسته → «port not open»");
+
+    // Physical hangup with NO pending writes: EOF on a VMIN=0 tty is not
+    // enough to detect it; POLLHUP must close the reader exactly once.
+    holder.send("SEND:AXIS-5 Firmware v1.0.47");
+    const unplugEvents = [];
+    const unplug = await pybridge.openBridge({portPath: slave, baud: 115200,
+      send: (ch, payload) => unplugEvents.push([ch, payload]), timeoutMs: 8000});
+    ok(!!unplug.id, "PTY reopened before unplug test");
+    holder.kill();
+    await sleep(700);
+    ok(!pybridge.has(unplug.id), "Idle tty hangup removes session without requiring a write");
+    ok(unplugEvents.filter(e => e[0] === "serialport:closed").length === 1,
+       "Hangup emits exactly one closed event");
+    ok(!unplugEvents.some(e => e[0] === "serialport:error"), "Hangup emits no repeated EIO errors");
   } catch (e) {
     ok(false, "خطای اجرای تستِ pty: " + e.message);
   } finally {

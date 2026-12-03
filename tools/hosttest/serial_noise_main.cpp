@@ -108,7 +108,7 @@ static std::string feedAndRun(const char* data, size_t len, int ticks = 200) {
 }
 
 int main() {
-    fprintf(stderr, "=== Firmware v1.0.46 Serial Noise, CRC-8, ACK, NVM Persistence & Safety Tests ===\n");
+    fprintf(stderr, "=== Firmware v1.0.47 Serial Noise, CRC-8, ACK, NVM Persistence & Safety Tests ===\n");
 
     std::string bootOut;
     {
@@ -116,8 +116,8 @@ int main() {
         setup();
         bootOut = cap.finish();
     }
-    check(bootOut.find("AXIS-5 Firmware v1.0.46") != std::string::npos,
-          "Boot banner reports v1.0.46");
+    check(bootOut.find("AXIS-5 Firmware v1.0.47") != std::string::npos,
+          "Boot banner reports v1.0.47");
     check(bootOut.find("Caps: CRC8,ACK,POS,GRIP,NVM") != std::string::npos,
           "Boot banner advertises Caps: CRC8,ACK,POS,GRIP,NVM");
 
@@ -385,6 +385,18 @@ int main() {
         check(freshBoot.find(">> NVM: restored") == std::string::npos &&
               !globalController->allHomed(),
               "Boot after 'clearstate' starts unhomed (INIT) as expected");
+    }
+
+    // A DTR reset just after a new home must not resurrect the old RAM mask.
+    {
+        for (int i = 0; i < NUM_AXES; i++) globalController->getAxis(i)->restoreState(0, true);
+        globalController->syncAllHomed();
+        feedAndRun("savestate\n", 10, 0);
+        feedAndRun("home\n", 5, 0); // no 10ms sampling interval has elapsed
+        std::string boot;
+        { CaptureStdout cap; setup(); boot = cap.finish(); }
+        check(boot.find(">> NVM: restored") == std::string::npos && !globalController->allHomed(),
+              "Immediate reset during re-homing does not resurrect stale homed RAM state");
     }
 
     fprintf(stderr, "\n#  نتیجه: %d PASS / %d FAIL\n", g_pass, g_fail);

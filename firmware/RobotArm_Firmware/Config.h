@@ -16,7 +16,7 @@
 // پس EXPECTED_FW در gui/js/firmware.js و desktop-app/renderer/js/core.js باید
 // دقیقاً همین باشد — وگرنه GUI بی‌دلیل هشدار «فریم‌ور قدیمی» می‌دهد.
 // تستِ مرحله‌ی ۵ در tools/hosttest/run_tests.sh همین تطابق را چک می‌کند.
-#define FIRMWARE_VERSION "1.0.46"
+#define FIRMWARE_VERSION "1.0.47"
 
 // ظرفیت بافر حلقه‌ای دریافت سریال (در کنار بافر ۶۴ بایتی خود AVR)
 // تا موقع چاپ بلوک‌های بلند (status / speeds / help) هیچ بایتی از دست نرود
@@ -32,6 +32,7 @@
 #define NVM_STATE_SLOTS      16
 #define NVM_POS_BASE_ADDR    0x0300
 #define NVM_SETTLE_SAVE_MS   250UL
+#define NVM_LIVE_SYNC_MS      10UL   // bounded 100 Hz SRAM snapshots (not encoder feedback)
 
 // ============================================
 // موتور حرکت (Motion Engine)
@@ -43,11 +44,15 @@
 // MAX_SPEED هیچ اثری نداشت. حالا تایمر روی STEP_TICK_FREQ کار می‌کنه.
 //
 //   سقف سرعت هر محور = STEP_TICK_FREQ استپ بر ثانیه
-//   تفکیک زمانی       = 1 / STEP_TICK_FREQ  (50µs برای 20kHz)
+//   تفکیک زمانی       = 1 / STEP_TICK_FREQ  (100µs برای 10kHz)
 //
 // اگه خواستی سریع‌تر بشی، اول MAX_SPEED/ACCELERATION محورها رو ببر بالا؛
 // فقط وقتی این عدد لازم می‌شه که MAX_SPEED بالای ~8000 بذاری.
-#define STEP_TICK_FREQ         20000L   // Hz — تیک تولید استپ
+// Reserve real AVR CPU time for UART, millis(), servo and persistence.
+// At 20 kHz the five-axis ISR exhausted the 800-cycle budget (including
+// with Arduino's -Os/-flto). 10 kHz provides 1600 cycles per interrupt.
+// Requested speeds are unchanged; timer quantization can round them down.
+#define STEP_TICK_FREQ         10000L   // Hz — 100 us / 1600 CPU cycles
 
 // پهنای پالس STEP (میکروثانیه). برای A4988/DRV8825 حداقل 1µs،
 // برای درایورهای اپتوکوپلر دار مثل TB6600 بهتره 3 تا 5µs باشه.

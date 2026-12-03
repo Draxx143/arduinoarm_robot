@@ -35,13 +35,25 @@ class ArmViz {
   }
 
   setAngles(deg5, direct = false) {
-    this.current = deg5.slice();
+    const safe = this._safeAngles(deg5);
+    if (!safe) return; // keep the last good pose on a truncated/noisy sample
+    this.current = safe;
     if (direct) {
-      this.display = deg5.slice();
+      this.display = safe.slice();
     }
     this._dirty = true;
   }
-  setTargets(deg5) { this.target = deg5.slice(); this._dirty = true; }
+  _safeAngles(deg5) {
+    if (!Array.isArray(deg5) || deg5.length !== 5 || !deg5.every(Number.isFinite)) return null;
+    // Homing reports raw search/backoff counters, not referenced joint angles.
+    // Never interpolate thousands of degrees through the rendered mechanism.
+    return deg5.map((deg, i) => Math.max(FW.AXES[i].min, Math.min(FW.AXES[i].max, deg)));
+  }
+  setTargets(deg5) {
+    const safe = this._safeAngles(deg5);
+    if (!safe) return;
+    this.target = safe; this._dirty = true;
+  }
   setState(s) { if (this.state !== s) { this.state = s; this._dirty = true; } }
 
   /* هندسه‌ی بازو از زوایا (مطابق Kin.fk) */
@@ -58,6 +70,7 @@ class ArmViz {
   }
 
   frame(dtMs) {
+    dtMs = Number.isFinite(dtMs) ? Math.max(0, Math.min(100, dtMs)) : 0;
     if (!this.w) this._resize();
     const k = 1 - Math.pow(0.0004, dtMs / 1000); // lerp نرم برای نمونه‌های سریال
     let settled = true;

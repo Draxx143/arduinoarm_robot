@@ -50,7 +50,7 @@ if [ ! -f "$SKETCH/RobotArm_Firmware.ino" ]; then
 fi
 
 echo
-echo "===== [1/15] compiling all modules ====="
+echo "===== [1/16] compiling all modules ====="
 OBJS=""
 for f in "$SKETCH"/*.cpp "$OUT/sketch.cpp" "$HT/stubs.cpp"; do
     b=$(basename "$f" | tr '.-' '__')
@@ -67,7 +67,7 @@ done
 # ---------------------------------------------------------------------
 if [ $FAIL -eq 0 ]; then
     echo
-    echo "===== [2/15] link + serial smoke test ====="
+    echo "===== [2/16] link + serial smoke test ====="
     printf "  %-24s " "compiling link_main"
     if g++ $CXXFLAGS $INC -c "$HT/link_main.cpp" -o "$OUT/link_main.o" 2> "$OUT/lm.log"; then echo OK; else echo FAIL; FAIL=1; fi
 
@@ -92,7 +92,7 @@ fi
 # ---------------------------------------------------------------------
 if [ $FAIL -eq 0 ]; then
     echo
-    echo "===== [3/15] behavioural simulation (homing order + backoff + motion) ====="
+    echo "===== [3/16] behavioural simulation (homing order + backoff + motion) ====="
     SIM_OBJS=""
     for m in Axis MotorController SpeedProfile TimerManager Trajectory IK Logger Macro PositionStore StateStore TeachMode EnergyManager; do
         SIM_OBJS="$SIM_OBJS $OUT/${m}_cpp.o"
@@ -126,7 +126,7 @@ fi
 # ---------------------------------------------------------------------
 if [ $FAIL -eq 0 ]; then
     echo
-    echo "===== [4/15] GUI -> firmware command conformance ====="
+    echo "===== [4/16] GUI -> firmware command conformance ====="
     if command -v node >/dev/null 2>&1; then
         printf "  %-24s " "generating GUI commands"
         if node "$ROOT/tools/gui_cmds.js" > "$OUT/gui_cmds.txt" 2> "$OUT/gui_cmds.err"; then
@@ -161,7 +161,7 @@ fi
 # ---------------------------------------------------------------------
 if [ $FAIL -eq 0 ]; then
     echo
-    echo "===== [5/15] POS sync channel (sliders follow the board) ====="
+    echo "===== [5/16] POS sync channel (sliders follow the board) ====="
     printf 'pos\ndeg 3 30\npos\nik 210 0 30\npos\nstatus\n' > "$OUT/pos_cmds.txt"
     if "$OUT/firmware" "$OUT/pos_cmds.txt" > "$OUT/pos_run.log" 2>&1; then
         N_POS=$(grep -c '^>> POS ' "$OUT/pos_run.log" || true)
@@ -215,7 +215,7 @@ fi
 # ---------------------------------------------------------------------
 if [ $FAIL -eq 0 ] && command -v node >/dev/null 2>&1; then
     echo
-    echo "===== [6/15] kinematics: GUI math + IK parity with the firmware ====="
+    echo "===== [6/16] kinematics: GUI math + IK parity with the firmware ====="
     printf "  %-34s " "Go-to-XYZ reachable band / round-trip"
     if node "$ROOT/tools/test_goto.js" > "$OUT/goto.log" 2>&1; then
         echo "OK — $(tail -1 "$OUT/goto.log")"
@@ -237,7 +237,7 @@ fi
 # ---------------------------------------------------------------------
 if [ $FAIL -eq 0 ] && command -v node >/dev/null 2>&1; then
     echo
-    echo "===== [7/15] both GUIs in a real DOM (jsdom) ====="
+    echo "===== [7/16] both GUIs in a real DOM (jsdom) ====="
     printf "  %-34s " "layout + quiet console + POS sync"
     if node "$ROOT/tools/test_gui_dom.js" > "$OUT/gui_dom.log" 2>&1; then
         if grep -q "SKIP" "$OUT/gui_dom.log"; then
@@ -257,7 +257,7 @@ fi
 # ---------------------------------------------------------------------
 if [ $FAIL -eq 0 ] && command -v node >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
     echo
-    echo "===== [8/15] desktop serial bridge (real pty, no hang on failure) ====="
+    echo "===== [8/16] desktop serial bridge (real pty, no hang on failure) ====="
     printf "  %-34s " "openBridge resolves + pty RX/TX"
     if node "$ROOT/tools/test_pybridge.js" > "$OUT/pybridge.log" 2>&1; then
         echo "OK — $(grep -m1 'نتیجه:' "$OUT/pybridge.log")"
@@ -273,7 +273,7 @@ fi
 # ---------------------------------------------------------------------
 if [ $FAIL -eq 0 ] && command -v python3 >/dev/null 2>&1; then
     echo
-    echo "===== [9/15] reset pulse leaves the board RUNNING (DTR==RTS) ====="
+    echo "===== [9/16] reset pulse leaves the board RUNNING (DTR==RTS) ====="
     printf "  %-34s " "bridge + diagnose script"
     if python3 "$ROOT/tools/test_reset_lines.py" > "$OUT/reset.log" 2>&1; then
         echo "OK — $(grep -m1 'نتیجه:' "$OUT/reset.log")"
@@ -290,7 +290,7 @@ fi
 # ---------------------------------------------------------------------
 if [ $FAIL -eq 0 ] && command -v node >/dev/null 2>&1; then
     echo
-    echo "===== [10/15] connect paths in a real DOM (Web Serial lines, IPC default, auto-reconnect) ====="
+    echo "===== [10/16] connect paths in a real DOM (Web Serial lines, IPC default, auto-reconnect) ====="
     printf "  %-34s " "renderer connect logic"
     if node "$ROOT/tools/test_connect_paths.js" > "$OUT/connect.log" 2>&1; then
         if grep -q "SKIP" "$OUT/connect.log"; then
@@ -313,7 +313,7 @@ fi
 # ---------------------------------------------------------------------
 if [ $FAIL -eq 0 ] && command -v node >/dev/null 2>&1; then
     echo
-    echo "===== [11/15] port ownership (stable node, phantom ports, orphan bridges, udev rule) ====="
+    echo "===== [11/16] port ownership (stable node, phantom ports, orphan bridges, udev rule) ====="
     printf "  %-34s " "who owns the serial port"
     if node "$ROOT/tools/test_portnames.js" > "$OUT/portnames.log" 2>&1; then
         echo "OK — $(grep -m1 'نتیجه:' "$OUT/portnames.log")"
@@ -331,7 +331,7 @@ fi
 # ---------------------------------------------------------------------
 if [ $FAIL -eq 0 ] && command -v node >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
     echo
-    echo "===== [12/15] main-process chain end to end (real main.js + pybridge + bridge on a pty) ====="
+    echo "===== [12/16] main-process chain end to end (real main.js + pybridge + bridge on a pty) ====="
     printf "  %-34s " "open → RX → TX → close"
     if node "$ROOT/tools/test_main_ipc.js" > "$OUT/mainipc.log" 2>&1; then
         echo "OK — $(grep -m1 'نتیجه:' "$OUT/mainipc.log")"
@@ -350,7 +350,7 @@ fi
 # ---------------------------------------------------------------------
 if [ $FAIL -eq 0 ] && command -v node >/dev/null 2>&1; then
     echo
-    echo "===== [13/15] browser GUI connect path (Web Serial: reset pulse, boot banner, silent board) ====="
+    echo "===== [13/16] browser GUI connect path (Web Serial: reset pulse, boot banner, silent board) ====="
     printf "  %-34s " "connect from Chrome/Edge"
     if node "$ROOT/tools/test_browser_connect.js" > "$OUT/browser_connect.log" 2>&1; then
         if grep -q "SKIP" "$OUT/browser_connect.log"; then
@@ -369,7 +369,7 @@ fi
 # ---------------------------------------------------------------------
 if [ $FAIL -eq 0 ]; then
     echo
-    echo "===== [14/15] firmware serial noise, CRC-8, ACK, E-STOP & sleep hardening ====="
+    echo "===== [14/16] firmware serial noise, CRC-8, ACK, E-STOP & sleep hardening ====="
     printf "  %-34s " "compile & run serial_noise_main"
     if g++ $CXXFLAGS $INC -c "$HT/serial_noise_main.cpp" -o "$OUT/serial_noise_main.o" 2> "$OUT/sn_c.log" \
        && g++ -o "$OUT/serial_noise" $OBJS "$OUT/serial_noise_main.o" 2> "$OUT/sn_l.log" \
@@ -388,12 +388,33 @@ fi
 # ---------------------------------------------------------------------
 if [ $FAIL -eq 0 ] && command -v node >/dev/null 2>&1; then
     echo
-    echo "===== [15/15] smooth 60FPS simulator physics, ArmViz sync, legacy compat & unplug ====="
+    echo "===== [15/16] smooth 60FPS simulator physics, ArmViz sync, legacy compat & unplug ====="
     printf "  %-34s " "v1.0.44 GUI/Sim regressions"
     if node "$ROOT/tools/test_regressions_v44.js" > "$OUT/regressions_v44.log" 2>&1; then
         echo "OK — $(grep -m1 'نتیجه:' "$OUT/regressions_v44.log")"
     else
         echo "FAIL"; sed 's/^/      /' "$OUT/regressions_v44.log" | tail -25; FAIL=1
+    fi
+fi
+
+# Numeric telemetry/visualization guards always run; AVR cycle test is opt-in
+# because it requires the real cross compiler and Arduino core sources.
+if [ $FAIL -eq 0 ] && command -v node >/dev/null 2>&1; then
+    echo
+    echo "===== [16/16] bounded telemetry / AVR timing regression ====="
+    if node "$ROOT/tools/test_regressions_v47.js" > "$OUT/regressions_v47.log" 2>&1; then
+        echo "  numeric telemetry + ArmViz guards  OK"
+    else
+        cat "$OUT/regressions_v47.log"; FAIL=1
+    fi
+    if [ -n "${ARDUINO_AVR_ROOT:-}" ]; then
+        if bash "$ROOT/tools/avrtest/run.sh" > "$OUT/avr_timing.log" 2>&1; then
+            cat "$OUT/avr_timing.log"
+        else
+            cat "$OUT/avr_timing.log"; FAIL=1
+        fi
+    else
+        echo "  AVR cycle budget SKIP — set ARDUINO_AVR_ROOT and AVR_CXX (tools/avrtest/README.md)"
     fi
 fi
 

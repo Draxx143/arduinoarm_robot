@@ -118,7 +118,13 @@ public:
 
     // ---- موتور حرکت: فقط از داخل ISR صدا زده می‌شه ----
     // true یعنی پین STEP همین تیک بالا رفت (باید بعد از پهنای پالس پایین بیاد)
-    bool tick();
+    // Countdown is the overwhelmingly common ISR path. Keep it inline so
+    // five idle-between-step axes do not each pay a full tick() stack frame.
+    inline bool tick() {
+        if (!_active) return false;
+        if (!_homing && _counter) { --_counter; return false; }
+        return stepTick();
+    }
     void endPulse();          // پایین آوردن پین STEP (tick + endPulse)
 
     // ---- Set parameters ----
@@ -135,6 +141,7 @@ public:
     void setEmergencyStop(bool enabled);
 
 private:
+    bool stepTick(); // slow path: a step is due, or homing needs supervision
     void planMove(int32_t target, uint32_t vmax);
     void buildProfile(uint32_t startSpeed, uint32_t totalSteps, uint32_t vmax);
     void advanceProfile();

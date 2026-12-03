@@ -107,7 +107,7 @@ void MotorController::init() {
 void MotorController::update() {
     // ----------------------------------------------------------
     // مسیر سبک: وقتی هیچ محوری فعال نیست، فقط هر 1ms یک‌بار بررسی
-    // می‌کنیم. این‌طور تایمر 20kHz در حالت بی‌کاری CPU را نمی‌خورد.
+    // می‌کنیم. این‌طور تایمر استپ در حالت بی‌کاری CPU را نمی‌خورد.
     // (حرکت نهایتاً با 1ms تأخیر شروع می‌شود که محسوس نیست)
     // ----------------------------------------------------------
     if (!_anyActive) {
@@ -137,26 +137,22 @@ void MotorController::update() {
     }
     #endif
 
-    Axis* pulsed[NUM_AXES];
-    uint8_t n = 0;
+    // A bitmask avoids a ten-byte stack array and pointer shuffling in the
+    // high-frequency hot path. No heap, floating point or serial calls in this ISR.
+    uint8_t pulsed = 0;
+    uint8_t bit = 1;
     bool any = false;
-
-    for (uint8_t i = 0; i < NUM_AXES; i++) {
+    for (uint8_t i = 0; i < NUM_AXES; i++, bit <<= 1) {
         Axis* a = _axes[i];
-        if (a->tick()) {
-            pulsed[n++] = a;
-            any = true;
-        } else if (a->isActive()) {
-            any = true;
-        }
+        if (a->tick()) pulsed |= bit;
+        if (a->isActive()) any = true;
     }
     _anyActive = any;
 
-    if (n) {
-        // یک پهنای پالس مشترک برای همه‌ی محورها (به‌جای delay برای هر محور)
+    if (pulsed) {
         delayMicroseconds(STEP_PULSE_US);
-        while (n) {
-            pulsed[--n]->endPulse();
+        for (uint8_t i = 0; pulsed; i++, pulsed >>= 1) {
+            if (pulsed & 1U) _axes[i]->endPulse();
         }
     }
 }
@@ -717,7 +713,7 @@ void MotorController::startControlLoop() {
     TCCR1A = 0;
     TCCR1B = 0;
     TCNT1  = 0;
-    OCR1A  = TIMER_OCR_VALUE;          // 99 → 20kHz با prescaler=8
+    OCR1A  = TIMER_OCR_VALUE;          // 199 → 10kHz with prescaler=8
     TCCR1B |= (1 << WGM12);            // CTC mode
     TCCR1B |= TIMER_OCR_BITS;          // prescaler = 8
     TIMSK1 |= (1 << OCIE1A);

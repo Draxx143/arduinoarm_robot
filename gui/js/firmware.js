@@ -12,7 +12,7 @@ const FW = {
   BAUD: 115200,
 
   /* v1.0.44: فریم‌ور با بافر سریال ۲۵۶ بایتی غیرمسدودساز، CRC-8، ACK و گاردهای ایمنی */
-  EXPECTED_FW: "1.0.46",
+  EXPECTED_FW: "1.0.47",
 
   /* CRC-8-ATM (poly=0x07, init=0x00) — دقیقاً هم‌ارز serialCrc8() در فریم‌ور */
   crc8(str) {
@@ -372,6 +372,7 @@ const Parse = {
     if (!t) return null;
     let m;
     if ((m = t.match(this.RX_AXIS))) {
+      if (![+m[2], +m[3]].every(Number.isFinite)) return null;
       return {
         type: "axis", axis: +m[1] - 1, steps: +m[2], deg: +m[3],
         homed: m[4] === "Y", enabled: m[5] === "Y",
@@ -400,10 +401,11 @@ const Parse = {
       return { type: "profile", name };
     }
     if ((m = t.match(this.RX_POS))) {
-      return { type: "pos", deg: [+m[1], +m[2], +m[3], +m[4], +m[5]] }
+      const deg = m.slice(1, 6).map(Number);
+      return deg.every(Number.isFinite) ? { type: "pos", deg } : null;
     }
     if ((m = t.match(this.RX_GRIP))) {
-      return { type: "grip", deg: +m[1] }
+      return Number.isFinite(+m[1]) ? { type: "grip", deg: +m[1] } : null;
     }
     if ((m = t.match(this.RX_FW))) return { type: "fw", version: m[1] };
     if ((m = t.match(this.RX_FW_BANNER))) return { type: "fw", version: m[1] };

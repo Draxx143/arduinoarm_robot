@@ -34,7 +34,7 @@ static const uint32_t STATE_EEPROM_MAGIC = 0x41583550UL;  // "AX5P"
 static const uint32_t STATE_LIVE_MAGIC   = 0x4158354CUL;  // "AX5L"
 
 // متغیر .noinit در SRAM روی AVR هنگام ریست خارجی (DTR هنگام قطع/وصل سریال)
-// توسط کد راه‌اندازی C صفر نمی‌شود و تا آخرین میلی‌ثانیه‌ی حرکت سالم می‌ماند.
+// توسط کد راه‌اندازی C صفر نمی‌شود؛ آخرین نمونه‌ی اسمی ۱۰ms را نگه می‌دارد.
 #ifdef __AVR__
 static PersistentArmRecord g_liveVault __attribute__((section(".noinit")));
 #else
@@ -183,8 +183,8 @@ void StateStore::captureRecord(PersistentArmRecord& out,
     if (ackMode) fl |= 0x02U;
     out.flags = fl;
 
-    out.crc16 = calcCrc16((const uint8_t*)&out,
-                          sizeof(PersistentArmRecord) - sizeof(uint16_t));
+    // CRC is calculated only when the payload changes, not on every loop.
+    // On 16 MHz AVR the bitwise CRC is not free (host tests hide that cost).
 }
 
 NvmRestoreSource StateStore::restore(MotorController* controller,
@@ -392,8 +392,9 @@ void StateStore::update(MotorController* controller,
         stepSlotWrite();
     }
 
-    // به‌روزرسانی سریع .noinit SRAM (هر ۱ms در حرکت، یا بی‌درنگ در هر loop)
-    if (moving && (now - _lastLiveSyncMs < 1UL)) {
+    // Bound foreground work too: sampling/CRC at 1 kHz competes with the
+    // step/UART ISRs on AVR. Important stop/home events bypass the throttle.
+    if (!_immediate && (now - _lastLiveSyncMs < NVM_LIVE_SYNC_MS)) {
         return;
     }
     _lastLiveSyncMs = now;
@@ -402,14 +403,19 @@ void StateStore::update(MotorController* controller,
     captureRecord(snap, STATE_LIVE_MAGIC, _lastEepromSeq + 1U,
                   controller, gripper, speedProfile, energyManager, ackMode);
 
-    // تا وقتی حداقل یک محور هوم نشده (یا پس از clearstate)، چیزی در حافظه ننویس
+    // بدون محور هوم‌شده، فقط RAM را نامعتبرسازی کن؛ EEPROM را بازنویسی نکن
     if (snap.homedMask == 0) {
+        // Do not let a reset during re-homing resurrect the old RAM pose.
+        snap.crc16 = calcCrc16((const uint8_t*)&snap, sizeof(snap) - sizeof(uint16_t));
+        g_liveVault = snap;
+        _lastLive = snap;
         _dirty = false;
         _immediate = false;
         return;
     }
 
     if (!payloadEqual(snap, _lastLive) || g_liveVault.magic != STATE_LIVE_MAGIC) {
+        snap.crc16 = calcCrc16((const uint8_t*)&snap, sizeof(snap) - sizeof(uint16_t));
         g_liveVault = snap;
         _lastLive   = snap;
     }
@@ -446,6 +452,7 @@ void StateStore::saveNow(MotorController* controller,
     PersistentArmRecord snap;
     captureRecord(snap, STATE_LIVE_MAGIC, _lastEepromSeq + 1U,
                   controller, gripper, speedProfile, energyManager, ackMode);
+    snap.crc16 = calcCrc16((const uint8_t*)&snap, sizeof(snap) - sizeof(uint16_t));
     g_liveVault = snap;
     _lastLive   = snap;
 

@@ -15,7 +15,7 @@ after the reset pulse. That is what makes "Connected" deterministic: the
 desktop app cannot send its first command into the bootloader window.
 Readers that do not know N: lines must simply ignore them.
 """
-import os, sys, errno, termios, base64, threading, time
+import os, sys, errno, termios, base64, threading, time, select
 
 # Boot-handshake markers: substrings of the banner that setup() in
 # firmware/RobotArm_Firmware/RobotArm_Firmware.ino always prints
@@ -179,8 +179,17 @@ def main():
 
     def reader():
         unplugged = False
+        poller = select.poll()
+        poller.register(fd, select.POLLIN | select.POLLHUP | select.POLLERR)
         while not stop.is_set():
             try:
+                events = poller.poll(100)
+                if not events:
+                    continue
+                if any(mask & (select.POLLHUP | select.POLLERR | select.POLLNVAL)
+                       for _, mask in events):
+                    unplugged = True
+                    break
                 d = os.read(fd, 4096)
             except BlockingIOError:
                 time.sleep(0.004)

@@ -379,7 +379,21 @@ int main() {
     double acc  = (double)ax->getAcceleration();
     double vmin = (double)RAMP_MIN_SPEED;
     double rampSteps = (v * v - vmin * vmin) / (2.0 * acc);
-    double theory = ((double)TARGET - 2.0 * rampSteps) / vcruise + 2.0 * (v - vmin) / acc;
+    // Integrate independently quantized analytic ramp speeds, rather than
+    // comparing a discrete timer ramp with an unquantized continuous ramp.
+    // The latter is already >2% wrong at 10 kHz even for a correct profile.
+    double rampTicks = 0;
+    for (uint32_t st = 0; st < (uint32_t)rampSteps; st++) {
+        double speed = sqrt(vmin * vmin + 2.0 * acc * st);
+        uint32_t sp = (uint32_t)(speed + 0.5);
+        uint32_t iv = STEP_TICK_FREQ / sp;
+        uint32_t rem = STEP_TICK_FREQ % sp;
+        if (rem && (iv < 8 || rem * 2 >= sp)) iv++;
+        if (iv < cTicks) iv = cTicks;
+        rampTicks += iv;
+    }
+    double theory = ((double)TARGET - 2.0 * (uint32_t)rampSteps) / vcruise
+                    + 2.0 * rampTicks / STEP_TICK_FREQ;
     printf("   مسافت=%d  زمان=%.3f s  تئوری=%.3f s  خطا=%.1f%%  اوج سرعت=%llu (MAX=%u, قابل‌دستیابی=%.0f)  رمپ=%d استپ\n",
            (int)TARGET, dt, theory, 100.0 * fabs(dt - theory) / theory,
            (unsigned long long)peak, (unsigned)ax->getMaxSpeed(), vcruise, (int)rampSteps);
@@ -469,7 +483,7 @@ int main() {
     int32_t first  = ax5->getSoftMax() / 2;          // ~2444
     int32_t second = ax5->getSoftMax() - 200;        // ~4688
     ax5->moveTo(first);
-    runTicks(20000);                     // وارد فاز cruise شود
+    runTicks(STEP_TICK_FREQ / 2);        // 0.5 seconds, independent of timer frequency
     uint32_t spBefore = ax5->getCurrentSpeed();
     int32_t posAtRetarget = ax5->getCurrentPosition();
     ax5->moveTo(second);                 // تغییر هدف وسط حرکت

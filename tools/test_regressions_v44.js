@@ -242,7 +242,7 @@ async function testDomScenarios(JSDOM, VirtualConsole, port) {
             ctrl = c;
             setTimeout(() => {
               c.enqueue(new TextEncoder().encode(
-                "AXIS-5 Firmware v1.0.46\n" +
+                "AXIS-5 Firmware v1.0.47\n" +
                 "Caps: CRC8,ACK,POS,GRIP,NVM\n" +
                 ">> NVM: restored (EEPROM, homed=5/5)\n" +
                 ">> POS 25.0,30.0,20.0,-15.0,40.0\n" +
@@ -298,7 +298,7 @@ async function testDomScenarios(JSDOM, VirtualConsole, port) {
     await sleep(80);
     ok(w.eval("S.ackOn === false && S.sim.ackMode === false"), "Web GUI: btnAck disables ACK mode cleanly");
 
-    /* Connect Web Serial v1.0.46 -> verify Caps + NVM restore keeps READY + pose without re-homing */
+    /* Connect Web Serial v1.0.47 -> verify Caps + NVM restore keeps READY + pose without re-homing */
     w.eval("stopSim()");
     await w.eval("toggleSerial()");
     await sleep(250);

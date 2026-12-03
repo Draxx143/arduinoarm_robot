@@ -546,6 +546,7 @@ void executeSerialCommand(String command) {
         if (teachMode.isPlaying()) teachMode.stopPlayback();
         Serial.println(F("Starting homing of ALL joints (priority order J1 -> J5)..."));
         motorController->smartHoming();
+        stateStore.requestImmediateSave(); // invalidate stale homed RAM snapshot now
         systemState = STATE_HOMING;
     }
     // ---- ترتیب اولویت هومینگ ----
@@ -571,6 +572,7 @@ void executeSerialCommand(String command) {
             trajectory.stop();
             if (teachMode.isPlaying()) teachMode.stopPlayback();
             motorController->smartHomingAxis(axis);
+            stateStore.requestImmediateSave();
             systemState = STATE_HOMING;
         } else {
             Serial.println(F("Invalid axis"));
