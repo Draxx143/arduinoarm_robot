@@ -1,0 +1,191 @@
+<?xml version="1.0"?>
+<robot name="arm5" xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+  <!-- پورت سریال قابل override از لانچ‌فایل: xacro serial_port:=/dev/ttyACM0 -->
+  <xacro:arg name="serial_port" default="/dev/ttyUSB0"/>
+
+  <!-- =====================================================================
+       پارامترهای هندسی بازو (واحد: متر / رادیان)
+       مقادیری که کاربر داده مشخص شده‌اند. بقیه PLACEHOLDER هستند و
+       باید با اندازه‌گیری واقعی جایگزین شوند.
+       ===================================================================== -->
+
+  <!-- ارتفاع بیس تا محور مفصل ۱ (شافت چرخش پایه) -->
+  <xacro:property name="base_height" value="0.100"/>          <!-- PLACEHOLDER -->
+
+  <!-- فاصله بین محور مفصل ۱ (base rotation) و محور مفصل ۲ (shoulder) -->
+  <xacro:property name="link1_length" value="0.100"/>         <!-- PLACEHOLDER -->
+
+  <!-- طول لینک بین مفصل ۲ (shoulder) و مفصل ۳ (elbow) -->
+  <xacro:property name="link2_length" value="0.159"/>         <!-- داده شده -->
+
+  <!-- فاصله بین مفصل ۳ (elbow) و مچ roll -->
+  <xacro:property name="link3_length" value="0.060"/>         <!-- PLACEHOLDER -->
+
+  <!-- فاصله بین wrist roll و wrist pitch (معمولاً کوچک/صفر اگر هم‌محور باشند) -->
+  <xacro:property name="link4_length" value="0.030"/>         <!-- PLACEHOLDER -->
+
+  <!-- طول از wrist pitch تا نوک افکتور نهایی -->
+  <xacro:property name="link5_length" value="0.150"/>         <!-- داده شده (طول لینک بعد از wrist pitch) -->
+
+  <xacro:property name="link_radius" value="0.025"/>
+
+  <!-- محدوده حرکتی مفاصل (بر اساس درجات گفته‌شده، تبدیل به رادیان، متقارن حول صفر) -->
+  <xacro:property name="j1_range" value="${radians(270.0)}"/>
+  <xacro:property name="j2_range" value="${radians(180.0)}"/>
+  <xacro:property name="j3_range" value="${radians(270.0)}"/>
+  <xacro:property name="j4_range" value="${radians(270.0)}"/>
+  <xacro:property name="j5_range" value="${radians(180.0)}"/>
+
+  <xacro:property name="effort" value="50.0"/>
+  <xacro:property name="velocity" value="2.0"/>
+
+  <material name="grey">
+    <color rgba="0.6 0.6 0.6 1.0"/>
+  </material>
+  <material name="orange">
+    <color rgba="0.9 0.5 0.1 1.0"/>
+  </material>
+
+  <!-- ===================== ماکروی کمکی لینک استوانه‌ای ===================== -->
+  <xacro:macro name="cyl_link" params="name length radius:=${link_radius} mat:=grey">
+    <link name="${name}">
+      <visual>
+        <origin xyz="0 0 ${length/2}" rpy="0 0 0"/>
+        <geometry><cylinder length="${length}" radius="${radius}"/></geometry>
+        <material name="${mat}"/>
+      </visual>
+      <collision>
+        <origin xyz="0 0 ${length/2}" rpy="0 0 0"/>
+        <geometry><cylinder length="${length}" radius="${radius}"/></geometry>
+      </collision>
+      <inertial>
+        <origin xyz="0 0 ${length/2}" rpy="0 0 0"/>
+        <mass value="0.3"/>
+        <inertia ixx="0.001" ixy="0" ixz="0" iyy="0.001" iyz="0" izz="0.001"/>
+      </inertial>
+    </link>
+  </xacro:macro>
+
+  <!-- ===================== base_link (پایه ثابت روی زمین) ===================== -->
+  <link name="base_link">
+    <visual>
+      <geometry><cylinder length="${base_height}" radius="0.06"/></geometry>
+      <origin xyz="0 0 ${base_height/2}" rpy="0 0 0"/>
+      <material name="grey"/>
+    </visual>
+    <collision>
+      <geometry><cylinder length="${base_height}" radius="0.06"/></geometry>
+      <origin xyz="0 0 ${base_height/2}" rpy="0 0 0"/>
+    </collision>
+    <inertial>
+      <mass value="1.0"/>
+      <origin xyz="0 0 ${base_height/2}"/>
+      <inertia ixx="0.01" ixy="0" ixz="0" iyy="0.01" iyz="0" izz="0.01"/>
+    </inertial>
+  </link>
+
+  <!-- ===================== Joint 1: چرخش پایه (Yaw) - 270 deg ===================== -->
+  <xacro:cyl_link name="link1" length="${link1_length}" mat="orange"/>
+  <joint name="joint1_base_rotation" type="revolute">
+    <parent link="base_link"/>
+    <child link="link1"/>
+    <origin xyz="0 0 ${base_height}" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="${-j1_range/2}" upper="${j1_range/2}" effort="${effort}" velocity="${velocity}"/>
+  </joint>
+
+  <!-- ===================== Joint 2: shoulder - 180 deg ===================== -->
+  <xacro:cyl_link name="link2" length="${link2_length}" mat="grey"/>
+  <joint name="joint2_shoulder" type="revolute">
+    <parent link="link1"/>
+    <child link="link2"/>
+    <origin xyz="0 0 ${link1_length}" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="${-j2_range/2}" upper="${j2_range/2}" effort="${effort}" velocity="${velocity}"/>
+  </joint>
+
+  <!-- ===================== Joint 3: elbow - link 159mm - 270 deg ===================== -->
+  <xacro:cyl_link name="link3" length="${link3_length}" mat="orange"/>
+  <joint name="joint3_elbow" type="revolute">
+    <parent link="link2"/>
+    <child link="link3"/>
+    <origin xyz="0 0 ${link2_length}" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="${-j3_range/2}" upper="${j3_range/2}" effort="${effort}" velocity="${velocity}"/>
+  </joint>
+
+  <!-- ===================== Joint 4: wrist roll - 270 deg ===================== -->
+  <xacro:cyl_link name="link4" length="${link4_length}" mat="grey"/>
+  <joint name="joint4_wrist_roll" type="revolute">
+    <parent link="link3"/>
+    <child link="link4"/>
+    <origin xyz="0 0 ${link3_length}" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="${-j4_range/2}" upper="${j4_range/2}" effort="${effort}" velocity="${velocity}"/>
+  </joint>
+
+  <!-- ===================== Joint 5: wrist pitch - link 150mm - 180 deg ===================== -->
+  <xacro:cyl_link name="link5" length="${link5_length}" mat="orange"/>
+  <joint name="joint5_wrist_pitch" type="revolute">
+    <parent link="link4"/>
+    <child link="link5"/>
+    <origin xyz="0 0 ${link4_length}" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="${-j5_range/2}" upper="${j5_range/2}" effort="${effort}" velocity="${velocity}"/>
+  </joint>
+
+  <!-- نقطه‌ی انتهایی افکتور (end effector) برای IK/MoveIt -->
+  <link name="tool0"/>
+  <joint name="joint5_to_tool0" type="fixed">
+    <parent link="link5"/>
+    <child link="tool0"/>
+    <origin xyz="0 0 ${link5_length}" rpy="0 0 0"/>
+  </joint>
+
+  <!-- =====================================================================
+       ros2_control: تعریف اینترفیس هاردور که MoveIt/controller_manager
+       باهاش صحبت می‌کنه. پلاگین واقعی توی پکیج arm5_hardware پیاده شده
+       و روی سریال با ATmega2560 حرف می‌زنه.
+       ===================================================================== -->
+  <ros2_control name="arm5_serial_system" type="system">
+    <hardware>
+      <plugin>arm5_hardware/Arm5SerialHardwareInterface</plugin>
+      <param name="serial_port">$(arg serial_port)</param>
+      <param name="baud_rate">115200</param>
+      <param name="timeout_ms">2000</param>
+    </hardware>
+
+    <joint name="joint1_base_rotation">
+      <command_interface name="position"/>
+      <command_interface name="velocity"/>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+    <joint name="joint2_shoulder">
+      <command_interface name="position"/>
+      <command_interface name="velocity"/>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+    <joint name="joint3_elbow">
+      <command_interface name="position"/>
+      <command_interface name="velocity"/>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+    <joint name="joint4_wrist_roll">
+      <command_interface name="position"/>
+      <command_interface name="velocity"/>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+    <joint name="joint5_wrist_pitch">
+      <command_interface name="position"/>
+      <command_interface name="velocity"/>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+  </ros2_control>
+
+</robot>
