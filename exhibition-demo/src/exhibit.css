@@ -235,7 +235,10 @@
   }
 
   /* Visitor guide sizing. */
-  body.exhibition .exhibit-head { padding: 14px; }
+  body.exhibition .exhibit-head {
+    flex-direction: column;
+    padding: 14px;
+  }
   body.exhibition .exhibit-tour { padding: 0 14px 12px; }
   body.exhibition .exhibit-foot { margin: 0 14px; }
   body.exhibition .exhibit-actions { width: 100%; }

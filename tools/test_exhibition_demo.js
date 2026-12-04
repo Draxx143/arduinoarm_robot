@@ -103,6 +103,8 @@ function ok(cond, label, extra) {
      "tablet/coarse-pointer layout rules are embedded");
   ok(/body\.exhibition \.joint-row/.test(demoCss) && /flex-wrap: wrap/.test(demoCss),
      "joint rows and sequencer controls have non-overlapping touch layouts");
+  ok(/body\.exhibition \.exhibit-head/.test(demoCss) && /flex-direction: column/.test(demoCss),
+     "visitor guide actions stack instead of overflowing wide tablet screens");
   ok(!/@3d:(start|end)/.test(html), "desktop-only source markers are fully removed");
 
   console.log("\n── Exhibition controls ──");
