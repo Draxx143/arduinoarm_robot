@@ -131,6 +131,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v4
+
       - name: Verify builds succeeded
         run: |
           if [ "${{ needs.build-win.result }}" != "success" ] || [ "${{ needs.build-linux.result }}" != "success" ]; then
@@ -156,6 +158,16 @@ jobs:
         run: |
           ls -la out
           NOTES="AXIS-5 Robot Control v1.1.0 with the URDF 3D digital twin. Windows: Setup/Portable exe - Ubuntu/Debian: deb - Any Linux: AppImage. Android/tablet/offline exhibition: AXIS5-Exhibition-Simulator.html (open in Chrome; no install or network)."
+          # A version tag also gets its own release (source + installers +
+          # the offline Android HTML). The rolling "latest" release remains
+          # the stable download URL used by the README.
+          if [ "${GITHUB_REF}" != "${GITHUB_REF#refs/tags/v}" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+              gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "AXIS-5 Robot Control $TAG" --notes "$NOTES"
+            fi
+            gh release upload "$TAG" out/* -R "$GITHUB_REPOSITORY" --clobber
+          fi
           if gh release view latest -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             gh release upload latest out/* -R "$GITHUB_REPOSITORY" --clobber
           else
