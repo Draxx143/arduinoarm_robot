@@ -66,6 +66,15 @@ Industrial English-language **desktop application** (Electron) for the 5-DOF Ard
 - Serial console with history, quick-command chips and log export
 - `Esc` = E-STOP, `Ctrl+K` = console focus
 
+## ▶ Offline exhibition demo (no install)
+
+For visitors, use **[`../exhibition-demo/`](../exhibition-demo/)** instead of a
+development setup. `AXIS5-Exhibition-Simulator.html` contains this exact renderer
+and simulator in one offline file; on Windows double-click
+`START-DEMO-Windows.bat`. It starts in simulator mode automatically, includes a
+clickable visitor guide, and blocks physical serial connections. Rebuild it
+after renderer changes with `python3 tools/build_exhibition_demo.py`.
+
 ## ▶ Run from source
 
 Requires [Node.js LTS](https://nodejs.org) (18+).

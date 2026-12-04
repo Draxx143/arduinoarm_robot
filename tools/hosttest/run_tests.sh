@@ -418,6 +418,39 @@ if [ $FAIL -eq 0 ] && command -v node >/dev/null 2>&1; then
     fi
 fi
 
+# ---------------------------------------------------------------------
+# ۱۶+) بسته‌ی نمایشگاه آفلاین — the generated single-file demo must be
+#      current, self-contained, auto-start the simulator and let a visitor
+#      exercise every tab without Electron or an Arduino.
+# ---------------------------------------------------------------------
+if [ $FAIL -eq 0 ] && command -v python3 >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
+    echo
+    echo "===== [17/17] offline exhibition demo (standalone real UI + simulator) ====="
+    printf "  %-34s " "generated HTML is current"
+    if python3 "$ROOT/tools/build_exhibition_demo.py" --check > "$OUT/exhibition_build.log" 2>&1; then
+        echo "OK — $(cat "$OUT/exhibition_build.log")"
+    else
+        echo "FAIL"; cat "$OUT/exhibition_build.log"; FAIL=1
+    fi
+    printf "  %-34s " "visitor walkthrough"
+    if node "$ROOT/tools/test_exhibition_demo.js" > "$OUT/exhibition_demo.log" 2>&1; then
+        if grep -q "SKIP" "$OUT/exhibition_demo.log"; then
+            echo "SKIP — jsdom نصب نیست (cd tools && npm install)"
+        else
+            echo "OK — $(grep -m1 'Result:' "$OUT/exhibition_demo.log")"
+        fi
+    else
+        echo "FAIL"; tail -35 "$OUT/exhibition_demo.log"; FAIL=1
+    fi
+    printf "  %-34s " "launcher shell syntax"
+    if sh -n "$ROOT/exhibition-demo/start-demo-linux.sh" \
+       && sh -n "$ROOT/exhibition-demo/START-DEMO-macOS.command"; then
+        echo "OK"
+    else
+        echo "FAIL"; FAIL=1
+    fi
+fi
+
 echo
 if [ $FAIL -ne 0 ]; then
     echo "########## خطاها ##########"
@@ -427,4 +460,4 @@ if [ $FAIL -ne 0 ]; then
     done
     exit 1
 fi
-echo "########## همه‌ی تست‌ها پاس شدند: کامپایل + لینک + اسموک‌تست + شبیه‌سازی ##########"
+echo "########## همه‌ی تست‌ها پاس شدند: کامپایل + لینک + اسموک‌تست + شبیه‌سازی + دموِ نمایشگاه ##########"

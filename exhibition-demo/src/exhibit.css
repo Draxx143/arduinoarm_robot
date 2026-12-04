@@ -1,0 +1,84 @@
+/* Offline exhibition layer — all selectors are scoped to the demo guide. */
+.exhibit-guide {
+  border-color: rgba(255, 176, 32, .55);
+  background:
+    linear-gradient(115deg, rgba(255, 176, 32, .10), rgba(0, 194, 209, .045) 58%, transparent),
+    var(--panel);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .28);
+}
+.exhibit-guide .exhibit-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 15px 17px 12px;
+}
+.exhibit-kicker {
+  display: inline-block;
+  color: var(--amber2);
+  font: 800 10px/1.4 var(--mono);
+  letter-spacing: .13em;
+  margin-bottom: 4px;
+}
+.exhibit-guide h2 {
+  font-size: 20px;
+  line-height: 1.25;
+  letter-spacing: -.01em;
+  margin-bottom: 5px;
+}
+.exhibit-guide p {
+  color: var(--dim);
+  font-size: 12.5px;
+  max-width: 850px;
+}
+.exhibit-actions { display: flex; gap: 7px; flex: none; flex-wrap: wrap; justify-content: flex-end; }
+.exhibit-tour {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 7px;
+  padding: 0 17px 12px;
+}
+.exhibit-tour button {
+  appearance: none;
+  text-align: left;
+  color: var(--txt);
+  background: rgba(8, 12, 17, .56);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 9px 10px;
+  cursor: pointer;
+  min-width: 0;
+  transition: border-color .15s, background .15s, transform .15s;
+}
+.exhibit-tour button:hover,
+.exhibit-tour button:focus-visible {
+  border-color: var(--amber);
+  background: rgba(255, 176, 32, .075);
+  transform: translateY(-1px);
+  outline: none;
+}
+.exhibit-tour b { display: block; color: var(--amber2); font-size: 12px; margin-bottom: 2px; }
+.exhibit-tour span { display: block; color: var(--dim); font-size: 10.5px; line-height: 1.4; }
+.exhibit-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  border-top: 1px dashed var(--line);
+  margin: 0 17px;
+  padding: 9px 0 11px;
+  color: var(--dim);
+  font-size: 11.5px;
+}
+.exhibit-foot code { color: var(--teal2); }
+.exhibit-status { color: var(--green); font-family: var(--mono); font-size: 10.5px; white-space: nowrap; }
+@media (max-width: 1250px) {
+  .exhibit-tour { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .exhibit-head { flex-direction: column; }
+  .exhibit-actions { justify-content: flex-start; }
+}
+@media (max-width: 760px) {
+  .exhibit-tour { grid-template-columns: 1fr; }
+  .exhibit-foot { align-items: flex-start; flex-direction: column; }
+  .exhibit-status { white-space: normal; }
+}

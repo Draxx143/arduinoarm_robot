@@ -31,6 +31,11 @@ arduinoarm_robot/
 │   ├── js/{app,firmware,serial,sim,viz}.js
 │   └── css/style.css
 │
+├── exhibition-demo/              ← ★ دموِ آفلاین نمایشگاه (تک‌فایل، بدون نصب)
+│   ├── AXIS5-Exhibition-Simulator.html  رابط واقعی + شبیه‌ساز، همه‌چیز inline
+│   ├── START-DEMO-Windows.bat    دابل‌کلیک روی لپ‌تاپ ویندوزی
+│   └── README.md                 مسیر ۵ دقیقه‌ای بازدیدکننده
+│
 ├── desktop-app/                  ← نسخه‌ی Electron (همان GUI به‌صورت اپ دسکتاپ)
 │   ├── main.js, preload.js       پل serialport بین Node و رابط کاربری
 │   ├── bridge/serial-bridge.js   پل جایگزین برای Node ≥ ۲۲
@@ -39,6 +44,8 @@ arduinoarm_robot/
 │
 ├── tools/
 │   ├── hosttest/run_tests.sh     ★ تست کامل روی کامپیوتر (بدون سخت‌افزار)
+│   ├── build_exhibition_demo.py  ساخت دموِ تک‌فایل نمایشگاه از سورس واقعی
+│   ├── test_exhibition_demo.js   تست بازدیدکننده: همه‌ی تب‌ها + شبیه‌ساز
 │   ├── sync_gui_config.py        همگام‌سازی عددهای GUI با Config.h
 │   ├── gui_cmds.js               تولید همه‌ی دستورات GUI برای تست انطباق
 │   ├── sim_motion.py             شبیه‌سازی ریاضی حرکت
@@ -56,6 +63,29 @@ arduinoarm_robot/
 **قاعده‌ی طلایی:** هر عددی که مربوط به حرکت است (سرعت، شتاب، بک‌آف، soft limit)
 فقط و فقط در `firmware/RobotArm_Firmware/Config.h` تغییر می‌کند؛ GUIها همان
 عددها را با `python3 tools/sync_gui_config.py` می‌گیرند.
+
+---
+
+## Offline exhibition demo / دموِ نمایشگاه بدون سخت‌افزار
+
+For a laptop at an exhibition, open **[`exhibition-demo/`](exhibition-demo/)** and
+double-click **`START-DEMO-Windows.bat`** (or the HTML file directly). It runs the
+**real desktop UI and real firmware simulator** in one self-contained HTML file:
+all five tabs, sliders, gripper, IK/FK, teach/sequencer, timers, console and
+E-STOP work with simulated hardware. No Arduino, installation, server or internet
+is needed. Physical serial connections are disabled in this build.
+
+The file is generated from the actual application sources (never a screenshot or
+a separate mock-up) and is covered by the host test suite:
+
+```bash
+python3 tools/build_exhibition_demo.py          # rebuild after UI changes
+python3 tools/build_exhibition_demo.py --check  # verify it is current
+node tools/test_exhibition_demo.js              # 46 visitor-level checks
+```
+
+See **[exhibition-demo/README.md](exhibition-demo/README.md)** for the visitor
+walkthrough, keyboard shortcuts and reset instructions.
 
 ---
 

@@ -21,6 +21,17 @@ const Store = {
 
 const $ = (id) => document.getElementById(id);
 
+/* Offline exhibition build: the same UI/simulator, with physical serial
+ * connections intentionally disabled. The standalone demo sets
+ * window.AXIS5_EXHIBITION before this file loads; ?exhibit=1 also works
+ * when serving desktop-app/renderer directly. */
+const EXHIBITION_MODE = (() => {
+  try {
+    if (window.AXIS5_EXHIBITION === true) return true;
+    return /(?:^|[?&])exhibit=1(?:&|$)/.test(String(window.location.search || ""));
+  } catch (e) { return false; }
+})();
+
 /* ---------- Global state ---------- */
 const S = {
   mode: "off",                 // off | serial | sim
@@ -441,6 +452,7 @@ async function renderConnCard() {
 }
 
 async function connectDirect(port, label) {
+  if (EXHIBITION_MODE) return;
   if (S.mode === "serial" || !SerialLink.supported) return;
   stopSim();
   const baud = parseInt($("selBaud").value, 10);
@@ -532,6 +544,7 @@ async function autoPickPort() {
  * Preferred: the python/system bridge in the main process (always works).
  * Fallback: Web Serial chooser auto-resolved by port name in main.js. */
 async function connectSystemPort(name) {
+  if (EXHIBITION_MODE) return;
   if (S.mode === "serial") return;
   /* لاگِ کاربر نشان داد که کلیکِ دوباره‌ی «اتصال» وسطِ نردبانِ baud یک نشستِ
    * دوم باز کرد: دو خواننده روی یک پورت، بایت‌های هم را می‌دزدند و RX در همه‌ی
@@ -1060,6 +1073,12 @@ function stopSim() {
 }
 
 async function toggleSerial() {
+  if (EXHIBITION_MODE) {
+    const msg = "Exhibition demo: simulated hardware only — no Arduino connection is needed.";
+    addConsole("sys", "[DEMO] " + msg);
+    toast(msg, "info", 4200);
+    return;
+  }
   if (S.mode === "serial") {
     S._userClosed = true;          /* قطعِ دستی → وصلِ دوباره‌ی خودکار نه */
     await S.serial.disconnect();
@@ -2491,9 +2510,13 @@ function bindActions() {
       if (p && p.t) { clearTimeout(p.t); }
       _jtPending[k] = null;
     }
+    /* Set the dispatch timestamp BEFORE sending. SimFirmware answers
+     * synchronously, so setting it afterwards made its valid E-STOP ack look
+     * older than the request and triggered a delayed retry — which re-latched
+     * E-STOP just after a visitor pressed RESET. */
+    S._estopSentAt = Date.now();
     if (!send(Cmd.estop())) return;
     toast("⛔ E-STOP sent", "err"); addFeed("rx-err", "⛔ E-STOP");
-    S._estopSentAt = Date.now();
     /* up to 2 automatic retries until the board confirms with EMERGENCY STOP! */
     [1, 2].forEach((n) => setTimeout(() => {
       if (S._estopAckAt && S._estopAckAt >= S._estopSentAt) return;   /* confirmed */
@@ -2924,7 +2947,7 @@ function init() {
   renderConnCard();
 
   /* auto-connect the remembered granted port on start */
-  if (Store.get("auto_port", "0") === "1" && Store.get("last_port", "")) {
+  if (!EXHIBITION_MODE && Store.get("auto_port", "0") === "1" && Store.get("last_port", "")) {
     setTimeout(async () => {
       if (S.mode !== "off" || !SerialLink.supported) return;
       try {
@@ -2939,9 +2962,11 @@ function init() {
     }, 900);
   }
 
-  /* auto-start the simulator for an instant experience */
-  if (Store.get("prefer_hw", "0") !== "1") {
-    setTimeout(() => { if (S.mode === "off") startSim(); }, 600);
+  /* auto-start the simulator for an instant experience. Exhibition mode
+   * always starts in the simulator, even if this browser previously chose
+   * real hardware, and never opens a serial connection by itself. */
+  if (EXHIBITION_MODE || Store.get("prefer_hw", "0") !== "1") {
+    setTimeout(() => { if (S.mode === "off") startSim(); }, EXHIBITION_MODE ? 80 : 600);
   } else {
     addConsole("sys", "[SYS] Ready. Connect to the Arduino or start the simulator.");
   }
