@@ -8,8 +8,9 @@ Industrial English-language **desktop application** (Electron) for the 5-DOF Ard
   `arm5_description` URDF model with vendored Three.js, following the same live
   simulator/serial joint angles as the sliders. Drag to orbit, pinch/wheel to
   zoom, and use Iso/Top/Front views.
-- **Android exhibition HTML.** The single-file demo now includes the same 3D
-  digital twin and touch controls; it remains fully self-contained and makes no
+- **Android exhibition HTML.** The single-file demo is a touch-friendly,
+  responsive **2D-only** edition. It keeps the real controls and simulator but
+  omits the desktop 3D viewer, remains fully self-contained and makes no
   network requests. Open it in Chrome on Android.
 - **Reproducible model pipeline.** `python3 tools/build_robot_model.py` expands
   the xacro properties/macro into `renderer/js/robot-model.js`; a host-test check
@@ -82,12 +83,13 @@ Industrial English-language **desktop application** (Electron) for the 5-DOF Ard
 ## ▶ Offline exhibition demo (no install)
 
 For visitors, use **[`../exhibition-demo/`](../exhibition-demo/)** instead of a
-development setup. `AXIS5-Exhibition-Simulator.html` contains this exact renderer,
-simulator and URDF 3D digital twin in one offline file; on Windows double-click
-`START-DEMO-Windows.bat`. On Android, open that HTML file in Chrome. It starts in
-simulator mode automatically, includes a clickable visitor guide, and blocks
-physical serial connections. Rebuild it after renderer changes with
-`python3 tools/build_exhibition_demo.py`.
+development setup. `AXIS5-Exhibition-Simulator.html` contains this exact renderer
+and simulator in one offline file, with a touch-friendly **2D-only** tablet
+layout; on Windows double-click `START-DEMO-Windows.bat`. On Android, open that
+HTML file in Chrome. It starts in simulator mode automatically, includes a
+clickable visitor guide, and blocks physical serial connections. The desktop
+3D viewer is deliberately not included in the tablet HTML. Rebuild it after
+renderer changes with `python3 tools/build_exhibition_demo.py`.
 
 ### URDF 3D digital twin (v1.1.0)
 

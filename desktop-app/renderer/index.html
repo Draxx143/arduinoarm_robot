@@ -71,6 +71,8 @@
     <!-- ── Tab 1: Motion (default) ── -->
     <section class="tab-panel active" id="tab-motion">
       <div class="stack">
+        <!-- @3d:start — the standalone exhibition build strips this card;
+             the desktop app keeps the URDF digital twin. -->
         <div class="card arm3d-card">
           <h3>3D Digital Twin<span class="en">ARM5_DESCRIPTION · URDF</span>
             <span class="arm3d-live" id="arm3dState">LIVE</span>
@@ -90,6 +92,7 @@
             <span class="arm3d-status" id="arm3dStatus">starting 3D…</span>
           </div>
         </div>
+        <!-- @3d:end -->
 
         <div class="card">
           <h3>Joint Jog<span class="en">MANUAL MOVE PENDANT</span></h3>

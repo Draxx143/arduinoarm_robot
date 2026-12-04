@@ -1,4 +1,5 @@
-/* Offline exhibition layer — all selectors are scoped to the demo guide. */
+/* Offline exhibition layer — scoped to the visitor guide and the
+ * standalone tablet build. The desktop app does not load this file. */
 .exhibit-guide {
   border-color: rgba(255, 176, 32, .55);
   background:
@@ -48,6 +49,7 @@
   padding: 9px 10px;
   cursor: pointer;
   min-width: 0;
+  min-height: 62px;
   transition: border-color .15s, background .15s, transform .15s;
 }
 .exhibit-tour button:hover,
@@ -72,13 +74,271 @@
 }
 .exhibit-foot code { color: var(--teal2); }
 .exhibit-status { color: var(--green); font-family: var(--mono); font-size: 10.5px; white-space: nowrap; }
+
+/* ============================================================
+ * Tablet / touch layout for the standalone HTML.
+ *
+ * The desktop app is a fixed-height, two-column HMI. On a tablet that
+ * produces nested scroll areas and cramped grids. The standalone build
+ * becomes one normal scrolling page, with the console below the controls.
+ * A coarse-pointer query also catches tablets that report a desktop-sized
+ * CSS viewport.
+ * ============================================================ */
+@media (max-width: 1366px), (pointer: coarse) {
+  html { overflow-y: auto; }
+  body.exhibition {
+    height: auto;
+    min-height: 100%;
+    overflow-x: hidden;
+    overflow-y: visible;
+  }
+
+  /* Header: keep every control reachable without a tall sticky block. */
+  body.exhibition header { position: static; }
+  body.exhibition .hbar { padding: 10px 12px; gap: 10px; }
+  body.exhibition .brand { flex: 1 1 auto; min-width: 0; }
+  body.exhibition .brand h1 {
+    font-size: 14px;
+    letter-spacing: .08em;
+    overflow-wrap: anywhere;
+  }
+  body.exhibition .brand small {
+    font-size: 8.5px;
+    letter-spacing: .12em;
+  }
+  body.exhibition .conn-cluster {
+    width: 100%;
+    margin-inline-start: 0;
+    gap: 8px;
+  }
+  body.exhibition .conn-cluster > * { max-width: 100%; }
+  body.exhibition .conn-cluster .btn,
+  body.exhibition .conn-cluster select {
+    min-height: 40px;
+  }
+  body.exhibition .btn.estop {
+    min-height: 46px;
+    padding: 10px 20px;
+  }
+
+  /* One page scroll instead of a fixed-height main pane plus a sidebar. */
+  body.exhibition .layout {
+    flex: 1 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-height: 0;
+    padding: 12px;
+  }
+  body.exhibition main.stack {
+    height: auto;
+    min-height: 0;
+    overflow: visible;
+    padding-bottom: 0;
+  }
+  body.exhibition .col-split { display: none; }
+  body.exhibition #btnFloatConsole { display: none; }
+  body.exhibition .sidebar {
+    height: auto;
+    min-height: 0;
+  }
+  body.exhibition .sidebar > .card { flex: none; }
+  body.exhibition .sidebar > .card .card-body { flex: none; }
+  body.exhibition #consoleBox {
+    height: 320px;
+    min-height: 220px;
+  }
+
+  /* Tabs: five equal touch targets on landscape tablets, wrapping to a
+   * sensible grid on portrait screens and phones. */
+  body.exhibition nav.tabs {
+    align-self: stretch;
+    width: auto;
+    margin: 10px 12px 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+    gap: 6px;
+  }
+  body.exhibition .tab-btn {
+    justify-content: center;
+    min-height: 44px;
+    padding: 9px 7px;
+    font-size: 10.5px;
+    line-height: 1.25;
+    letter-spacing: .04em;
+    text-align: center;
+    white-space: normal;
+  }
+
+  /* Prevent fixed grid minima and long content from overlapping. */
+  body.exhibition .grid2,
+  body.exhibition .grid3 {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+    gap: 12px;
+  }
+  body.exhibition .stack { gap: 12px; }
+  body.exhibition .card { min-width: 0; }
+  body.exhibition .card > h3 {
+    flex-wrap: wrap;
+    row-gap: 4px;
+    padding: 10px 12px;
+    font-size: 10px;
+  }
+  body.exhibition .card > h3 .en { margin-inline-start: 0; }
+  body.exhibition .card-body { padding: 12px; }
+  body.exhibition .row > * { min-width: 0; max-width: 100%; }
+  body.exhibition .jl { min-width: 0; overflow-wrap: anywhere; }
+  body.exhibition .console-input { flex-wrap: wrap; }
+  body.exhibition .console-input input {
+    flex: 1 1 180px;
+    min-width: 0;
+  }
+  body.exhibition .console-input .btn { flex: 0 0 auto; }
+  body.exhibition .grip-row > div:last-child {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    max-width: 190px;
+  }
+  body.exhibition .axes-row {
+    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+    gap: 8px;
+  }
+  body.exhibition .axis-card { min-width: 0; padding: 9px; }
+  body.exhibition .axis-card .deg { font-size: 19px; }
+  body.exhibition .slots {
+    grid-template-columns: repeat(auto-fill, minmax(135px, 1fr));
+    gap: 8px;
+  }
+  body.exhibition .tbl-scroll {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  body.exhibition #consoleBox .ln {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  body.exhibition footer {
+    padding: 10px 12px 14px;
+    font-size: 10px;
+    line-height: 1.9;
+  }
+  body.exhibition #toasts {
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    max-width: none;
+  }
+  body.exhibition .modal {
+    max-height: 88vh;
+    overflow-y: auto;
+  }
+
+  /* Visitor guide sizing. */
+  body.exhibition .exhibit-head { padding: 14px; }
+  body.exhibition .exhibit-tour { padding: 0 14px 12px; }
+  body.exhibition .exhibit-foot { margin: 0 14px; }
+  body.exhibition .exhibit-actions { width: 100%; }
+  body.exhibition .exhibit-actions .btn {
+    flex: 1 1 170px;
+    min-height: 46px;
+  }
+}
+
+/* Joint/gripper rows: two tidy rows per axis instead of squeezing label,
+ * slider, number box and buttons into four narrow columns. */
+@media (max-width: 900px), (pointer: coarse) {
+  body.exhibition .joint-row,
+  body.exhibition .grip-row {
+    grid-template-columns: minmax(0, 1fr) 96px auto;
+    gap: 8px 10px;
+    padding: 12px 2px;
+  }
+  body.exhibition .joint-row .jl,
+  body.exhibition .grip-row .jl {
+    grid-column: 1 / 3;
+    grid-row: 1;
+    min-width: 0;
+  }
+  body.exhibition .joint-row input[type="range"],
+  body.exhibition .grip-row input[type="range"] {
+    grid-column: 1 / 3;
+    grid-row: 2;
+    width: 100%;
+    height: 12px;
+    margin: 9px 0;
+  }
+  body.exhibition .joint-row input[type="number"],
+  body.exhibition .grip-row input[type="number"] {
+    grid-column: 3;
+    grid-row: 1;
+    width: 96px;
+  }
+  body.exhibition .joint-row > div:last-child,
+  body.exhibition .grip-row > div:last-child {
+    grid-column: 3;
+    grid-row: 2;
+  }
+  body.exhibition .joint-row .btn.small,
+  body.exhibition .grip-row .btn.small {
+    min-height: 38px;
+  }
+
+  /* Sequencer rows wrap instead of pushing buttons off-screen. */
+  body.exhibition .seq-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  body.exhibition .seq-item .seq-n { flex: 0 0 26px; }
+  body.exhibition .seq-item .seq-label {
+    flex: 1 1 140px;
+    width: auto;
+    min-width: 0;
+  }
+  body.exhibition .seq-item code {
+    flex: 1 1 100%;
+    order: 5;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  body.exhibition .seq-item .seq-dwell { flex: 0 0 auto; }
+  body.exhibition .seq-item .btn { flex: 0 0 auto; }
+}
+
+@media (pointer: coarse) {
+  body.exhibition .btn { min-height: 40px; }
+  body.exhibition .btn.small { min-height: 36px; }
+  body.exhibition input[type="range"]::-webkit-slider-thumb {
+    width: 26px;
+    height: 30px;
+  }
+  body.exhibition input[type="range"]::-moz-range-thumb {
+    width: 24px;
+    height: 28px;
+  }
+}
+
 @media (max-width: 1250px) {
   .exhibit-tour { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .exhibit-head { flex-direction: column; }
   .exhibit-actions { justify-content: flex-start; }
 }
 @media (max-width: 760px) {
-  .exhibit-tour { grid-template-columns: 1fr; }
+  .exhibit-tour { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .exhibit-foot { align-items: flex-start; flex-direction: column; }
   .exhibit-status { white-space: normal; }
+  body.exhibition #hdrPort { max-width: 150px; }
+}
+@media (max-width: 420px) {
+  .exhibit-tour { grid-template-columns: 1fr; }
+  body.exhibition .joint-row,
+  body.exhibition .grip-row {
+    grid-template-columns: minmax(0, 1fr) 82px auto;
+  }
+  body.exhibition .joint-row input[type="number"],
+  body.exhibition .grip-row input[type="number"] {
+    width: 82px;
+  }
 }

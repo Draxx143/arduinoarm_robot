@@ -50,7 +50,7 @@
       if (S.sim.allHomed()) {
         stopWelcomeWatch();
         const pose = (FW.DEMO_MOVES[1] || FW.DEMO_MOVES[0]).angles.slice();
-        setStatus("Running a welcome pose — watch the arm and joint readouts.");
+        setStatus("Running a welcome pose — watch the joint readouts.");
         goMoveAll(pose);
       } else if (Date.now() - started > 30000) {
         stopWelcomeWatch();

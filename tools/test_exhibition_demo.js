@@ -48,20 +48,6 @@ function ok(cond, label, extra) {
     pretendToBeVisual: true,
     virtualConsole: vc,
     beforeParse(w) {
-      /* Three.js scene graph and URDF math are exercised without a GPU.
-       * Production uses the real WebGLRenderer; the test renderer only
-       * records calls so the same standalone HTML runs in jsdom. */
-      w.__ARM3D_TEST__ = {
-        rendererFactory: function () {
-          return {
-            calls: 0,
-            setPixelRatio: function () {},
-            setClearColor: function () {},
-            setSize: function () {},
-            render: function () { this.calls++; },
-          };
-        },
-      };
       const f = function () { return A; };
       const A = new Proxy(f, {
         get: (t, k) => {
@@ -99,26 +85,25 @@ function ok(cond, label, extra) {
   ok($("appVersion").textContent === "offline exhibition", "footer identifies the offline exhibition build");
   ok(!d.querySelector("script[src], link[rel=stylesheet][href], img[src]"), "no external scripts, stylesheets or images are requested");
 
-  console.log("\n── URDF 3D digital twin ──");
-  ok(w.eval("arm3d && arm3d.ready === true"), "3D digital twin initialises from the embedded URDF model");
-  ok(w.eval("arm3d.model.source") === "arm5_description/urdf/arm5.urdf.xacro", "model identifies its arm5_description xacro source");
-  ok(w.eval("arm3d.model.links.length") === 7 && w.eval("arm3d.model.joints.length") === 6,
-     "all 7 URDF links and 6 joints are present");
-  ok(w.eval("arm3d.jointPivots.length") === 5, "five movable URDF joints are bound to the five UI axes");
-  ok(/^[0-9a-f]{64}$/.test(w.eval("arm3d.model.sourceSha256")), "model carries a source fingerprint");
-  w.eval("arm3d.setAngles([10, 30, 20, -15, 40], true)");
-  const mapped = w.eval("arm3d.getJointAngles()");
-  const expected = [10, 60, 20, -15, 40];
-  ok(mapped.every((v, i) => Math.abs(v - expected[i]) < 0.05),
-     "firmware angles map onto URDF axes with the shoulder zero-pose offset",
-     mapped.map((v) => v.toFixed(1)).join(", "));
-  click("btn3dTop");
-  ok(w.eval("arm3d.view.phi") < 0.1, "Top view button drives the 3D camera");
-  click("btn3dFront");
-  ok(Math.abs(w.eval("arm3d.view.phi") - Math.PI / 2) < 0.05, "Front view button drives the 3D camera");
-  click("btn3dIso");
-  ok(Math.abs(w.eval("arm3d.view.radius") - w.eval("arm3d.homeRadius")) < 0.001, "Iso button restores the home view");
-  ok($("arm3dCanvas").style.display !== "none", "3D viewport is visible in the Motion tab");
+  console.log("\n── Tablet 2D package ──");
+  const html = d.documentElement.outerHTML;
+  const bad3d = html.match(/3D|arm3d|Arm3D|ARM5_MODEL|three\.min\.js|robot-model\.js/);
+  ok(!bad3d,
+     "standalone HTML contains no 3D viewer, engine, model or integration code",
+     bad3d ? bad3d[0] + " @ " + html.slice(Math.max(0, bad3d.index - 80), bad3d.index + 120) : "");
+  ok(! $("arm3dCanvas") && ! $("arm3dCard") && ! $("btn3dIso"),
+     "no 3D viewport or camera controls exist in the tablet DOM");
+  ok(w.eval("typeof THREE === 'undefined' && typeof Arm3D === 'undefined' && typeof ARM5_MODEL === 'undefined' && typeof arm3d === 'undefined'"),
+     "no 3D runtime objects are loaded");
+  ok(d.body.classList.contains("exhibition"), "tablet layout scope is active");
+  ok(/width=device-width/.test(d.querySelector('meta[name="viewport"]').getAttribute("content")),
+     "tablet viewport metadata is present");
+  const demoCss = Array.from(d.querySelectorAll("style")).map((s) => s.textContent).join("\n");
+  ok(/body\.exhibition \.layout/.test(demoCss) && /pointer: coarse/.test(demoCss),
+     "tablet/coarse-pointer layout rules are embedded");
+  ok(/body\.exhibition \.joint-row/.test(demoCss) && /flex-wrap: wrap/.test(demoCss),
+     "joint rows and sequencer controls have non-overlapping touch layouts");
+  ok(!/@3d:(start|end)/.test(html), "desktop-only source markers are fully removed");
 
   console.log("\n── Exhibition controls ──");
   click("btnConnect");
@@ -155,8 +140,6 @@ function ok(cond, label, extra) {
   await sleep(700);
   const j1deg = w.eval("S.sim.getAnglesDeg()[0]");
   ok(j1deg > 5 && j1deg <= 35.1, "dragging J1 moves the simulated joint smoothly", "J1=" + j1deg.toFixed(1));
-  ok(Math.abs(w.eval("arm3d.currentDeg[0]") - j1deg) < 0.2,
-     "3D digital twin follows the same live simulator joint angles", "3D J1=" + w.eval("arm3d.currentDeg[0]").toFixed(1));
   click("gripOpen");
   await sleep(400);
   const openGrip = w.eval("S.sim.getGripDeg()");
