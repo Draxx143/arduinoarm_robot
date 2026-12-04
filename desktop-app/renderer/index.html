@@ -71,6 +71,26 @@
     <!-- ── Tab 1: Motion (default) ── -->
     <section class="tab-panel active" id="tab-motion">
       <div class="stack">
+        <div class="card arm3d-card">
+          <h3>3D Digital Twin<span class="en">ARM5_DESCRIPTION · URDF</span>
+            <span class="arm3d-live" id="arm3dState">LIVE</span>
+          </h3>
+          <div class="arm3d-stage">
+            <canvas id="arm3dCanvas" aria-label="Interactive 3D model of the robot arm"></canvas>
+            <div class="arm3d-fallback" id="arm3dFallback" hidden></div>
+            <div class="arm3d-tools">
+              <button class="btn small" id="btn3dIso" type="button" title="Isometric view">Iso</button>
+              <button class="btn small" id="btn3dTop" type="button" title="Top view">Top</button>
+              <button class="btn small" id="btn3dFront" type="button" title="Front view">Front</button>
+            </div>
+            <div class="arm3d-hint">drag / one finger: orbit · wheel / pinch: zoom · double-click: reset</div>
+          </div>
+          <div class="arm3d-foot">
+            <span>Geometry and joint axes from <code>arm5_description/urdf/arm5.urdf.xacro</code>; follows the simulator and real POS telemetry.</span>
+            <span class="arm3d-status" id="arm3dStatus">starting 3D…</span>
+          </div>
+        </div>
+
         <div class="card">
           <h3>Joint Jog<span class="en">MANUAL MOVE PENDANT</span></h3>
           <div class="card-body">
@@ -463,6 +483,9 @@
 <script src="js/core.js"></script>
 <script src="js/serial.js"></script>
 <script src="js/sim.js"></script>
+<script src="js/vendor/three.min.js"></script>
+<script src="js/robot-model.js"></script>
+<script src="js/arm3d.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

@@ -426,6 +426,12 @@ fi
 if [ $FAIL -eq 0 ] && command -v python3 >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
     echo
     echo "===== [17/17] offline exhibition demo (standalone real UI + simulator) ====="
+    printf "  %-34s " "URDF model matches xacro"
+    if python3 "$ROOT/tools/build_robot_model.py" --check > "$OUT/robot_model.log" 2>&1; then
+        echo "OK — $(cat "$OUT/robot_model.log")"
+    else
+        echo "FAIL"; cat "$OUT/robot_model.log"; FAIL=1
+    fi
     printf "  %-34s " "generated HTML is current"
     if python3 "$ROOT/tools/build_exhibition_demo.py" --check > "$OUT/exhibition_build.log" 2>&1; then
         echo "OK — $(cat "$OUT/exhibition_build.log")"

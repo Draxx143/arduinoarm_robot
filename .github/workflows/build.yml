@@ -147,12 +147,15 @@ jobs:
           name: linux-installers
           path: out
 
+      - name: Add the offline Android/exhibition demo to the release
+        run: cp exhibition-demo/AXIS5-Exhibition-Simulator.html out/
+
       - name: Publish to rolling release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ls -la out
-          NOTES="Installers for the AXIS-5 Robot Control desktop app. Windows: Setup/Portable exe - Ubuntu/Debian: deb - Any Linux: AppImage."
+          NOTES="AXIS-5 Robot Control v1.1.0 with the URDF 3D digital twin. Windows: Setup/Portable exe - Ubuntu/Debian: deb - Any Linux: AppImage. Android/tablet/offline exhibition: AXIS5-Exhibition-Simulator.html (open in Chrome; no install or network)."
           if gh release view latest -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             gh release upload latest out/* -R "$GITHUB_REPOSITORY" --clobber
           else

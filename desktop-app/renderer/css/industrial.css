@@ -689,3 +689,101 @@ kbd {
 /* joint row selection (keyboard jog) */
 .joint-row.sel { background: rgba(0, 194, 209, 0.05); border-radius: 5px; box-shadow: inset 0 0 0 1px rgba(0, 194, 209, 0.35); }
 
+
+/* ================= URDF 3D digital twin ================= */
+.arm3d-card { overflow: hidden; }
+.arm3d-card h3 { align-items: center; }
+.arm3d-live {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--green);
+  font: 800 9.5px/1 var(--mono);
+  letter-spacing: .12em;
+}
+.arm3d-live::before {
+  content: "";
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--green);
+  box-shadow: 0 0 10px rgba(63, 185, 80, .75);
+  animation: pulseDot 1.5s infinite;
+}
+.arm3d-stage {
+  position: relative;
+  height: clamp(290px, 43vh, 440px);
+  min-height: 270px;
+  background:
+    radial-gradient(ellipse at 50% 35%, rgba(0, 194, 209, .075), transparent 62%),
+    linear-gradient(180deg, #0b0f16, #080b10);
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  overflow: hidden;
+}
+.arm3d-stage canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: grab;
+  outline: none;
+}
+.arm3d-stage canvas:active { cursor: grabbing; }
+.arm3d-tools {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  display: flex;
+  gap: 5px;
+  z-index: 2;
+}
+.arm3d-tools .btn {
+  background: rgba(13, 17, 24, .82);
+  backdrop-filter: blur(5px);
+  min-width: 45px;
+}
+.arm3d-hint {
+  position: absolute;
+  left: 12px;
+  bottom: 9px;
+  z-index: 2;
+  pointer-events: none;
+  color: rgba(203, 216, 230, .62);
+  font: 10px/1.4 var(--mono);
+  text-shadow: 0 1px 2px #000;
+}
+.arm3d-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  color: var(--faint);
+  font-size: 10.5px;
+}
+.arm3d-foot code { color: var(--teal2); }
+.arm3d-status {
+  flex: none;
+  color: var(--green);
+  font: 10px/1.4 var(--mono);
+  white-space: nowrap;
+}
+.arm3d-fallback {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 28px;
+  color: var(--dim);
+  text-align: center;
+  font-size: 13px;
+  background: #0b0e13;
+  z-index: 3;
+}
+.arm3d-fallback[hidden] { display: none; }
+@media (max-width: 760px) {
+  .arm3d-stage { height: 310px; min-height: 250px; }
+  .arm3d-foot { align-items: flex-start; flex-direction: column; gap: 3px; }
+  .arm3d-status { white-space: normal; }
+  .arm3d-hint { right: 10px; font-size: 9px; }
+}

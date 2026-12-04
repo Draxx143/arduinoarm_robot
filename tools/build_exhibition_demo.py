@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -24,7 +25,15 @@ ROOT = Path(__file__).resolve().parents[1]
 RENDERER = ROOT / "desktop-app" / "renderer"
 DEMO_DIR = ROOT / "exhibition-demo"
 DEFAULT_OUT = DEMO_DIR / "AXIS5-Exhibition-Simulator.html"
-JS_FILES = ["core.js", "serial.js", "sim.js", "app.js"]
+JS_FILES = [
+    "core.js",
+    "serial.js",
+    "sim.js",
+    "vendor/three.min.js",
+    "robot-model.js",
+    "arm3d.js",
+    "app.js",
+]
 
 
 def _read(path: Path) -> str:
@@ -41,6 +50,13 @@ def _inline_script(source: str, label: str) -> str:
 
 
 def build() -> str:
+    # Keep the browser model in lock-step with the ROS xacro source. This is
+    # a build-time step only; the generated HTML never invokes Python/ROS.
+    subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "build_robot_model.py")],
+        check=True,
+        cwd=str(ROOT),
+    )
     html = _read(RENDERER / "index.html")
     css = _read(RENDERER / "css" / "industrial.css")
     exhibit_css = _read(DEMO_DIR / "src" / "exhibit.css")

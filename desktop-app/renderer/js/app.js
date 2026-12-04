@@ -74,6 +74,13 @@ const S = {
 
 const AXC = ["#00c2d1", "#ffb020", "#ff7a1a", "#3fb950", "#9e86ff"];
 
+/* URDF 3D digital twin (arm5_description). It is a view of the same live
+ * joint state as the simulator/serial link, never a separate animation. */
+let arm3d = null;
+function updateArm3DFromState() {
+  if (arm3d && arm3d.ready) arm3d.setAngles(S.axes.map((a) => a.deg));
+}
+
 /* keep slider/number inputs in sync with (possibly dragged) targets */
 function syncJointInputs() {
   for (let i = 0; i < 5; i++) {
@@ -1639,6 +1646,7 @@ function applyJointPos(deg5) {
       renderAxisCard(i);
     }
   }
+  updateArm3DFromState();
 }
 
 /* Zero the sliders/cards of the joints that just finished homing — straight
@@ -2712,6 +2720,7 @@ function syncSimFrame(force = false) {
     renderEnergy();
   }
   const degs = sim.getAnglesDeg();
+  if (arm3d && arm3d.ready) arm3d.setAngles(degs);
   let posChanged = force;
   for (let i = 0; i < 5; i++) {
     const a = S.axes[i];
@@ -2769,6 +2778,23 @@ function init() {
   buildHelp();
   initTabs();
   bindActions();
+
+  /* URDF 3D digital twin — same live angles as the simulator / board. */
+  if ($("arm3dCanvas") && window.Arm3D) {
+    try {
+      arm3d = new window.Arm3D($("arm3dCanvas"));
+      window.arm3d = arm3d;
+    } catch (e) {
+      arm3d = null;
+      const st = $("arm3dStatus");
+      if (st) st.textContent = "3D unavailable";
+      console.warn("3D digital twin disabled:", e);
+    }
+  }
+  if ($("btn3dIso")) $("btn3dIso").onclick = () => arm3d && arm3d.setView("iso");
+  if ($("btn3dTop")) $("btn3dTop").onclick = () => arm3d && arm3d.setView("top");
+  if ($("btn3dFront")) $("btn3dFront").onclick = () => arm3d && arm3d.setView("front");
+
   renderStats();
   renderEnergy();
   renderSlots();

@@ -2,6 +2,19 @@
 
 Industrial English-language **desktop application** (Electron) for the 5-DOF Arduino Mega 2560 robot arm firmware (`RobotArm_Firmware.ino`).
 
+## 🆕 What's new in Desktop 1.1.0 — URDF 3D digital twin
+
+- **A real 3D robot view, online or offline.** The Motion tab now renders the
+  `arm5_description` URDF model with vendored Three.js, following the same live
+  simulator/serial joint angles as the sliders. Drag to orbit, pinch/wheel to
+  zoom, and use Iso/Top/Front views.
+- **Android exhibition HTML.** The single-file demo now includes the same 3D
+  digital twin and touch controls; it remains fully self-contained and makes no
+  network requests. Open it in Chrome on Android.
+- **Reproducible model pipeline.** `python3 tools/build_robot_model.py` expands
+  the xacro properties/macro into `renderer/js/robot-model.js`; a host-test check
+  fails if the generated model is stale.
+
 ## 🆕 What's new in v1.0.49
 
 - **The diagnostic tools are gone — on purpose.** 🩺 Doctor, 🔍 Find board and 🔬 Port Test were removed from the UI, the renderer, the preload bridge and the main process (`main/doctor.js` and `main/scan.js` deleted). Sweeping baud rates and re-opening the port over and over is exactly what makes a CH340 board brown out and drop off the USB bus, so the "diagnostics" were making the real problem worse. What replaces them is the fix itself.
@@ -69,11 +82,20 @@ Industrial English-language **desktop application** (Electron) for the 5-DOF Ard
 ## ▶ Offline exhibition demo (no install)
 
 For visitors, use **[`../exhibition-demo/`](../exhibition-demo/)** instead of a
-development setup. `AXIS5-Exhibition-Simulator.html` contains this exact renderer
-and simulator in one offline file; on Windows double-click
-`START-DEMO-Windows.bat`. It starts in simulator mode automatically, includes a
-clickable visitor guide, and blocks physical serial connections. Rebuild it
-after renderer changes with `python3 tools/build_exhibition_demo.py`.
+development setup. `AXIS5-Exhibition-Simulator.html` contains this exact renderer,
+simulator and URDF 3D digital twin in one offline file; on Windows double-click
+`START-DEMO-Windows.bat`. On Android, open that HTML file in Chrome. It starts in
+simulator mode automatically, includes a clickable visitor guide, and blocks
+physical serial connections. Rebuild it after renderer changes with
+`python3 tools/build_exhibition_demo.py`.
+
+### URDF 3D digital twin (v1.1.0)
+
+The Motion tab renders `arm5_description/urdf/arm5.urdf.xacro` with the vendored
+offline Three.js build. `tools/build_robot_model.py` expands the xacro properties
+and `cyl_link` macro into `renderer/js/robot-model.js`; no ROS, mesh download or
+CDN is needed. The model follows simulator and real POS joint angles. Drag to
+orbit, pinch/wheel to zoom, and use Iso/Top/Front for preset views.
 
 ## ▶ Run from source
 

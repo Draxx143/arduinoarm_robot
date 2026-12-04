@@ -72,20 +72,31 @@ For a laptop at an exhibition, open **[`exhibition-demo/`](exhibition-demo/)** a
 double-click **`START-DEMO-Windows.bat`** (or the HTML file directly). It runs the
 **real desktop UI and real firmware simulator** in one self-contained HTML file:
 all five tabs, sliders, gripper, IK/FK, teach/sequencer, timers, console and
-E-STOP work with simulated hardware. No Arduino, installation, server or internet
-is needed. Physical serial connections are disabled in this build.
+E-STOP work with simulated hardware. A touch-friendly **3D digital twin** is
+built from `arm5_description/urdf/arm5.urdf.xacro` and follows the same live
+joint state. No Arduino, installation, server or internet is needed. Physical
+serial connections are disabled in this build.
 
 The file is generated from the actual application sources (never a screenshot or
 a separate mock-up) and is covered by the host test suite:
 
 ```bash
+python3 tools/build_robot_model.py              # xacro -> offline URDF JSON
 python3 tools/build_exhibition_demo.py          # rebuild after UI changes
 python3 tools/build_exhibition_demo.py --check  # verify it is current
-node tools/test_exhibition_demo.js              # 46 visitor-level checks
+node tools/test_exhibition_demo.js              # 57 visitor + 3D checks
 ```
 
 See **[exhibition-demo/README.md](exhibition-demo/README.md)** for the visitor
 walkthrough, keyboard shortcuts and reset instructions.
+
+### Desktop 1.1.0 — URDF 3D digital twin
+
+The desktop app and the Android/exhibition HTML now include a touch-friendly 3D
+view generated from `arm5_description/urdf/arm5.urdf.xacro`. Three.js is vendored
+for offline use; the model follows the same simulator/serial joint state as the
+rest of the UI. Drag to orbit, pinch/wheel to zoom, and use Iso/Top/Front. The
+URDF model is regenerated and checked by `tools/build_robot_model.py`.
 
 ---
 
